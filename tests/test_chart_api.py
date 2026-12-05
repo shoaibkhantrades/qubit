@@ -26,7 +26,7 @@ def test_catalog_endpoint_lists_ready_and_planned_with_parsed_roles(tmp_path):
     cat = c.get("/api/charts/catalog", headers=H).json()
     assert c.get("/api/charts/catalog").status_code == 401
     by = {e["type"]: e for e in cat}
-    assert sum(e["status"] == "ready" for e in cat) == len(ch.CHARTS) and by["roc_curve"]["status"] == "planned" and by["roc_curve"]["tier"] == "B"
+    assert sum(e["status"] == "ready" for e in cat) == len(ch.CHARTS) and by["hex_tile_map"]["status"] == "planned" and by["hex_tile_map"]["tier"] == "D" and by["roc_curve"]["status"] == "ready"
     assert by["themeriver"]["lib"] == "echarts" and {"alluvial", "hexbin"} <= {t for t, e in by.items() if e["status"] == "ready"}
     cand = by["candlestick"]
     assert [r["name"] for r in cand["roles"]] == ["x", "open", "high", "low", "close", "volume"] and cand["roles"][0]["dtypes"] == ["time", "num", "cat"]
@@ -84,7 +84,7 @@ def test_registry_chart_rejects_bad_requests(tmp_path, monkeypatch):
     rid, u = seed(c, monkeypatch)
     qb.table(pl.DataFrame({"g": ["a", "b"], "v": [1.0, 2.0]}), title="t")
     R = lambda **q: G(c, H, f"{u}/1/chart", {"type": "bar", "roles": {"x": "g", "y": "v"}, **q})
-    bad = [R(type="nope"), R(type="roc_curve"), R(type="__import__"), R(type=5), R(roles={"x": "g", "y": "zzz"}), R(roles={"x": "g"}, **{"opts": {"agg": "avg"}}), R(roles={"x": "v", "y": "g"}),
+    bad = [R(type="nope"), R(type="hex_tile_map"), R(type="__import__"), R(type=5), R(roles={"x": "g", "y": "zzz"}), R(roles={"x": "g"}, **{"opts": {"agg": "avg"}}), R(roles={"x": "v", "y": "g"}),
            R(roles={"x": "g", "y": "v", "evil": "g"}), R(roles={"x": ["g", "g"], "y": "v"}), R(roles={"x": {"a": 1}, "y": "v"}), R(opts={"bogus": 1}), R(opts={"agg": ["x"]}), R(opts={"fmt": {"a": 1}}), R(roles=[]), R(opts=[]),
            R(roles={"x": "../../etc/passwd", "y": "v"}), R(roles={"x": "g", "y": "v;DROP TABLE"}), G(c, H, f"{u}/1/chart", {"type": "bar", "roles": {}}), G(c, H, f"{u}/1/chart", {"type": "bar", "roles": "x"})]
     for r in bad:
@@ -112,4 +112,4 @@ def test_every_ready_chart_builds_through_the_endpoint(tmp_path, monkeypatch):
         r = G(c, H, f"{u}/{n}/chart", {"type": name, "roles": roles, "opts": opts})
         assert r.status_code == 200, (name, r.text[:200])
         j = r.json()
-        assert {"echarts": lambda: j["option"], "d3": lambda: j["payload"]}.get(j.get("kind"), lambda: j["data"])() is not None
+        assert (j["option"] if j.get("kind") == "echarts" else j["payload"] if j.get("kind") == "d3" else j["data"]) is not None

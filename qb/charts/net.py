@@ -1,12 +1,13 @@
 """Network & hierarchy charts (P5c, tier C, ECharts): graph (force / circular) and tree (orthogonal / radial). Builders return an ECharts OPTION
 (plain JSON data, "@token" colours, no functions); the pure helpers (agg_edges cap_nodes graph_option tree_from_paths tree_from_parents cap_tree
-tree_option) work on plain Python lists/dicts and are what tests/test_echarts.py checks by hand."""
+tree_option) work on plain Python lists/dicts and are what tests/test_echarts.py checks by hand. P8c part 2 adds the other ECharts types (pictorial_bar calendar multi_gauge liquid
+and the large-data heatmap_large scatter_large line_large candlestick_large), checked by tests/test_charts_p8c2.py."""
 import math
 from collections import deque
 
 import numpy as np
 
-from . import chart, clean, demo, lab
+from . import AGGS, _pl, agg, cats, chart, clean, demo, fin, lab
 
 MAX_NODES, FORCE_MAX, LABEL_ALL, LABEL_TOP = 5000, 1500, 60, 30  # force layout is O(n^2) in the browser: above FORCE_MAX nodes it falls back to circular
 LAYOUTS, ORIENTS = ("force", "circular"), ("LR", "RL", "TB", "BT")
@@ -218,3 +219,108 @@ def tree(df, r, o):
     else:
         root = tree_from_parents(list(zip(lab(d[par]), lab(d[chi]))), vs)
     return tree_option(root, **kw)
+
+
+# ======================= P8c part 2 (Tier C, ECharts) =======================
+def pick(v, how="last"):
+    """One number out of a column in row order (non-finite values skipped): last first mean sum median min max count (the `agg` names)."""
+    if how not in AGGS:
+        raise ValueError(f"agg must be one of {AGGS}, got {how!r}")
+    v = fin(v)
+    if not len(v):
+        raise ValueError("no finite values")
+    return float({"last": v[-1], "first": v[0], "mean": v.mean(), "sum": v.sum(), "median": np.median(v), "min": v.min(), "max": v.max(), "count": len(v)}[how])
+
+
+def sig(x, n=6):
+    """A number rounded to n significant digits (labels and payloads stay short)."""
+    return float(f"{x:.{n}g}")
+
+
+# ------------------------------- pictorial_bar -------------------------------
+SYMBOLS = ("circle", "rect", "roundRect", "triangle", "diamond", "pin", "arrow")
+
+
+@chart("pictorial_bar", "comparison", "x:cat y:num?", lib="echarts", tier="C", opts=("symbol",), sample=demo("cat", x="item", y="score", agg="sum", top=8))
+def pictorial_bar(df, r, o):
+    """Horizontal bars drawn as a row of repeated symbols (symbol=roundRect default | circle rect triangle diamond pin arrow), value = sum of y per category (row count without y), largest first, top=40 categories. The bar LENGTH is exact (the last symbol is clipped); the number of symbols depends on the card size, so read values from the labels."""
+    sym = o.get("symbol", "roundRect")
+    if sym not in SYMBOLS:
+        raise ValueError(f"pictorial_bar: symbol must be one of {SYMBOLS}, got {sym!r}")
+    d = clean(df, [r["x"]] + ([r["y"]] if r.get("y") else []))
+    lb, ser = cats(d, r["x"], r.get("y"), None, {**o, "top": o.get("top", 40)}, sort="value", default="sum")
+    v = ser[""]
+    if np.nanmin(v) < 0:
+        raise ValueError("pictorial_bar needs non-negative values (use diverging_bar for values around zero)")
+    return {"grid": {"left": 10, "right": 56, "top": 44, "bottom": 10, "containLabel": True}, "tooltip": {"formatter": "{b}: {c}"},
+            "xAxis": {"type": "value"}, "yAxis": {"type": "category", "data": lb, "inverse": True},
+            "series": [{"type": "pictorialBar", "data": [sig(x) for x in v], "symbol": sym, "symbolRepeat": True, "symbolClip": True, "symbolMargin": "20%", "itemStyle": {"color": "@accent"}, "label": {"show": True, "position": "right", "formatter": "{c}", "color": "@dim"}}]}
+
+
+# ------------------------------- calendar -------------------------------
+def cal_years(days, years=3):
+    """Newest `years` calendar years found in ISO date strings -> ascending list of year strings."""
+    return sorted({s[:4] for s in days})[-years:]
+
+
+def _s_cal():
+    rg = np.random.default_rng(40)
+    n = 420
+    return _pl().DataFrame({"ts": np.datetime64("2023-06-01", "ms") + np.arange(n) * np.timedelta64(86_400_000, "ms"), "pnl": rg.normal(0.0, 1.0, n).round(3)}), dict(x="ts", y="pnl")
+
+
+@chart("calendar", "time", "x:time y:num", lib="echarts", tier="C", opts=("years",), sample=_s_cal)
+def calendar(df, r, o):
+    """Calendar heatmap in ECharts: one cell per day (weeks across, Mon..Sun down), one calendar per year (years=3 newest, max 8; ~140 px each, so give qb.chart a height), agg (default sum) of y per day. Diverging (loss / gain) scale centred on 0 when values cross 0, else one-sided. Same idea as calendar_heatmap (Plotly) but zoomable tooltips and the ECharts look; older years are dropped with the badge `sampled` (days)."""
+    pl = _pl()
+    try:
+        ny = int(min(max(int(o.get("years", 3)), 1), 8))
+    except (TypeError, ValueError):
+        raise ValueError("calendar: years must be a number")
+    d = clean(df, [r["x"], r["y"]]).with_columns(pl.col(r["x"]).cast(pl.Date).alias("_day"))
+    g = agg(d, ["_day"], r["y"], o, "sum")
+    days, vals = g["_day"].cast(pl.Utf8).to_list(), g["v"].to_list()
+    if not days:
+        raise ValueError("calendar: no rows with a finite date and value")
+    ys = cal_years(days, ny)
+    keep = [(a, b) for a, b in zip(days, vals) if a[:4] in ys]
+    lo, hi = min(b for _, b in keep), max(b for _, b in keep)
+    div = lo < 0 < hi
+    m = max(abs(lo), abs(hi)) or 1.0
+    vm = {"type": "continuous", "min": sig(-m if div else min(lo, 0.0)), "max": sig(m if div else max(hi, 0.0) or 1.0), "orient": "horizontal", "right": 20, "top": 6, "itemWidth": 10, "itemHeight": 120, "calculable": False,
+          "inRange": {"color": ["@loss", "@grid/60", "@gain"] if div else ["@grid/60", "@accent"]}}
+    tx = {"color": "@dim"}
+    cals = [{"top": 64 + i * 140, "left": 48, "right": 20, "cellSize": ["auto", 14], "range": y, "itemStyle": {"color": "@grid/30", "borderWidth": 2, "borderColor": "@bg"}, "splitLine": {"lineStyle": {"color": "@grid"}},
+             "yearLabel": {"show": True, **tx}, "dayLabel": {"firstDay": 1, "nameMap": "en", **tx}, "monthLabel": {"nameMap": "en", **tx}} for i, y in enumerate(ys)]
+    sp = {"tooltip": {"formatter": "{c}"}, "visualMap": vm, "calendar": cals,
+          "series": [{"type": "heatmap", "coordinateSystem": "calendar", "calendarIndex": i, "data": [[a, sig(b)] for a, b in keep if a[:4] == y]} for i, y in enumerate(ys)]}
+    if len(keep) < len(days):
+        sp["sampled"] = [len(days), len(keep)]
+    return sp
+
+
+# ------------------------------- multi_gauge -------------------------------
+@chart("multi_gauge", "flow", "value:num*", lib="echarts", tier="C", opts=("agg", "min", "max"), sample=demo("btc", value=["price", "volume", "ret"]))
+def multi_gauge(df, r, o):
+    """One gauge per numeric column (<= 12) showing a single number of that column: agg = last (default) | first mean sum median min max count, in row order. Each dial spans the column's own min..max over the data (so it shows where the latest value sits in its history) unless min= / max= are given for all."""
+    cols = r["value"] if isinstance(r["value"], list) else [r["value"]]
+    if len(cols) > 12:
+        raise ValueError(f"multi_gauge: {len(cols)} columns is too many (limit 12)")
+    how = o.get("agg", "last")
+    n = len(cols)
+    nc = min(n, 4)
+    nr = -(-n // nc)
+    rad = min(85, 90 * min(1.6 / nc, 1 / nr))  # card assumed ~16:10; resize the card height if the dials look small
+    out = []
+    for k, c in enumerate(cols):
+        s = df[c].cast(_pl().Float64).to_numpy()
+        v = pick(s, how)
+        lo, hi = o.get("min", float(fin(s).min())), o.get("max", float(fin(s).max()))
+        if lo >= hi:
+            raise ValueError(f"multi_gauge: column {c!r} is constant; pass min= and max=")
+        out.append({"type": "gauge", "min": sig(lo), "max": sig(hi), "center": [f"{100 * ((k % nc) + 0.5) / nc:.1f}%", f"{100 * ((k // nc) + 0.5) / nr + (4 if nr == 1 else 0):.1f}%"], "radius": f"{rad:.0f}%",
+                    "progress": {"show": True, "width": 10, "itemStyle": {"color": "@accent"}}, "axisLine": {"lineStyle": {"width": 10, "color": [[1, "@grid"]]}}, "pointer": {"show": False},
+                    "axisTick": {"show": False}, "splitLine": {"show": False}, "anchor": {"show": False}, "axisLabel": {"show": n <= 2, "distance": 16, "color": "@dim"},
+                    "title": {"offsetCenter": [0, "74%"], "fontSize": 12, "color": "@dim"}, "detail": {"offsetCenter": [0, "28%"], "fontSize": 20, "formatter": "{value}", "color": "@text"},
+                    "data": [{"value": sig(v, 5), "name": f"{c} ({how})"}]})
+    return {"tooltip": {"formatter": "{b}: {c}"}, "series": out}

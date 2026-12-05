@@ -40,7 +40,7 @@ CHECK = {
     "alluvial": "3 columns of categories, ribbons flow left to right",
 }
 FAM = ("time", "distribution", "comparison", "composition", "relationship", "flow")
-b = [c for c in ch.CHARTS.values() if c.tier == "B"]
+b = [c for c in ch.CHARTS.values() if c.tier == "B" and c.name not in ch.P8C]
 for fam in FAM:
     for c in (c for c in b if c.family == fam):
         df, kw = c.sample()

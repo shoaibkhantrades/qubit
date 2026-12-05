@@ -197,6 +197,10 @@ hex_tile_map|geo|D|region:cat value:num|Needs a reviewed tile-grid layout table 
 _LIB = {"B": "plotly", "C": "echarts", "D": "d3"}
 
 
+# charts added in P8c (the P5b gallery skips them, chart_gallery_q.py shows them with their own checklist)
+P8C = tuple("drawdown monthly_returns event_fan roc_curve pr_curve calibration confusion_matrix lift_curve residuals forest error_bar tornado depth_chart volume_profile heikin_ashi horizon rolling_stat seasonal_subseries spaghetti range_area split_violin funnel_area icicle lag_plot joint letter_value bland_altman rug polar_line pictorial_bar calendar multi_gauge".split())
+
+
 # alias -> (canonical type, preset options): one implementation, several names people search for
 ALIASES = {"coxcomb": ("nightingale_rose", {}), "polar_area": ("nightingale_rose", {}), "polar_bar": ("nightingale_rose", {"scale": "radius"}), "mosaic": ("marimekko", {}),
            "scatter_matrix": ("splom", {}), "parallel_categories": ("alluvial", {}), "timeline": ("gantt", {}), "euler": ("venn", {}), "stem_and_leaf": ("stem_leaf", {}),
@@ -551,5 +555,6 @@ def demo(kind, **kw):
 
 from . import comp, dist, rel, time  # noqa: E402,F401  (register the Tier A families)
 from . import finance, sets  # noqa: E402,F401  (P5b Tier B; the B charts of comp/dist/rel/time live in those modules)
+from . import quant  # noqa: E402,F401  (P8c Tier B: quant / classifier / estimate charts)
 from . import net  # noqa: E402,F401  (P5c Tier C, ECharts: graph, tree)
 from . import d3, geo  # noqa: E402,F401  (P8b Tier D, D3 recipes: chord, arc_diagram, ... and the map types)

@@ -40,7 +40,7 @@ def test_validation_messages_are_actionable():
             call()
         assert "roles:" in str(e.value) or needle.startswith("unknown chart")
     with pytest.raises(ValueError, match="planned"):
-        ch.spec("roc_curve", df)
+        ch.spec("hex_tile_map", df)
     assert ch.spec("box", df, y="a", x="t")["data"][0]["x"] == ["1", "2"]  # integer columns are valid categories
 
 
