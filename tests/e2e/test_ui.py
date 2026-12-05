@@ -125,7 +125,7 @@ def test_04_chart_galleries(ui, script):
             total += 1
             label = c.get_attribute("aria-label") or f"card {i}"
             try:
-                p.wait_for_function("(el) => !!el.querySelector('.js-plotly-plot, canvas, svg.main-svg, .rplot svg path, .rerr')", arg=c.element_handle(), timeout=15_000)
+                p.wait_for_function("(el) => !!el.querySelector('.js-plotly-plot, canvas, svg.main-svg, .rplot svg :is(path,circle,text,rect,line), .rerr')", arg=c.element_handle(), timeout=15_000)
             except Exception:
                 bad.append(f"{label}: never rendered")
                 continue
