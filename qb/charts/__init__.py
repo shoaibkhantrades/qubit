@@ -99,7 +99,7 @@ def histogram(values, *, bins=40, normal=False, name="", title=None, xtitle=None
 # ======================= P5a chart registry: @chart(...) + qb.chart(...) =======================
 import difflib, sys  # noqa: E402
 
-FAMILIES = ("comparison", "distribution", "composition", "relationship", "time", "flow")
+FAMILIES = ("comparison", "distribution", "composition", "relationship", "time", "flow", "geo")
 CHARTS: dict = {}  # type name -> Chart (ready entries; planned ones live in PLANNED below)
 AGGS = ("mean", "sum", "count", "median", "min", "max", "first", "last")
 COMMON = {"agg", "top", "sort", "bins", "window", "fmt", "log", "normalize", "stacked", "grouped", "max_points"}
@@ -189,28 +189,18 @@ line_large|time|C|x:time y:num|Large line with data zoom
 scatter_large|relationship|C|x:num y:num|Million-point scatter
 heatmap_large|relationship|C|x:num y:num z:num?|Large grid heatmap
 graph|flow|C|source:cat target:cat value:num?|Force-layout network
-chord|flow|C|source:cat target:cat value:num|Chord diagram
 tree|composition|C|path:cat*|Collapsible tree
 pictorial_bar|comparison|C|x:cat y:num|Bars made of symbols
 multi_gauge|flow|C|value:num*|Several gauges
 liquid|composition|C|value:num|Liquid fill gauge
-choropleth|flow|D|region:cat value:num|Filled map
-geo_scatter|flow|D|lat:num lon:num|Points on a map
-network_force|flow|D|source:cat target:cat|Force-directed graph
-arc_diagram|flow|D|source:cat target:cat value:num?|Arcs between ordered nodes
-alluvial|flow|D|dims:cat* value:num?|Flows across categorical stages
-circle_packing|composition|D|path:cat* value:num?|Nested circles
-dendrogram|relationship|D|cols:num*|Hierarchical clustering tree
-edge_bundling|flow|D|source:cat target:cat|Bundled edges
-voronoi|relationship|D|x:num y:num|Voronoi cells
-word_cloud|composition|D|label:cat value:num|Frequency words""".split("\n")
+hex_tile_map|geo|D|region:cat value:num|Needs a reviewed tile-grid layout table (region, col, row); none is bundled and a made-up layout would mislead, so it is not drawn yet""".split("\n")
 _LIB = {"B": "plotly", "C": "echarts", "D": "d3"}
 
 
 # alias -> (canonical type, preset options): one implementation, several names people search for
 ALIASES = {"coxcomb": ("nightingale_rose", {}), "polar_area": ("nightingale_rose", {}), "polar_bar": ("nightingale_rose", {"scale": "radius"}), "mosaic": ("marimekko", {}),
            "scatter_matrix": ("splom", {}), "parallel_categories": ("alluvial", {}), "timeline": ("gantt", {}), "euler": ("venn", {}), "stem_and_leaf": ("stem_leaf", {}),
-           "force_graph": ("graph", {"layout": "force"}), "decision_tree": ("tree", {})}
+           "force_graph": ("graph", {"layout": "force"}), "network_force": ("graph", {"layout": "force"}), "decision_tree": ("tree", {})}
 
 
 def resolve(t, kw):
@@ -227,7 +217,7 @@ def get(t):
         return CHARTS[t]
     pl = {p[0]: p for p in _planned()}
     if t in pl:
-        raise ValueError(f"chart {t!r} is planned (tier {pl[t][2]}, {pl[t][3]}) and not available yet; ready types: {', '.join(CHARTS)}")
+        raise ValueError(f"chart {t!r} is planned (tier {pl[t][2]}, {pl[t][3]}) and not available yet ({pl[t][5]}); ready types: {', '.join(CHARTS)}")
     near = difflib.get_close_matches(str(t), [*CHARTS, *pl], 3)
     raise ValueError(f"unknown chart type {t!r}" + (f"; did you mean {near}?" if near else "") + "; see qb.chart('?') or qb.charts.catalog()")
 
@@ -342,7 +332,7 @@ def uses(name):
 
 def _build(c, df, roles, opts, title):
     sp = c.fn(df, roles, opts)
-    lay = sp if c.lib == "echarts" else sp.setdefault("layout", {})  # an ECharts option carries its title at the top level
+    lay = sp if c.lib in ("echarts", "d3") else sp.setdefault("layout", {})  # ECharts options and D3 payloads carry their title at the top level
     if title or "title" not in lay:
         used = [n for v in roles.values() for n in ([v] if isinstance(v, str) else v)]
         lay["title"] = {"text": title or (c.title or f"{c.name.replace('_', ' ')}: " + ", ".join(dict.fromkeys(used))).format_map({k: ", ".join([v] if isinstance(v, str) else v) for k, v in roles.items()})}
@@ -380,8 +370,8 @@ def draw(type, data=None, *, title=None, tab=None, id=None, height=None, editabl
             used = list(dict.fromkeys(n for v in roles.values() for n in ([v] if isinstance(v, str) else v)))
             src, o["chart"] = (df if df.width <= 40 and df.height * df.width <= EDIT_CELLS else df.select(used)), {"type": c.name, "roles": roles, "opts": opts}
     from ..show import show
-    ec = c.lib == "echarts"
-    return show(sp, (sp if ec else sp["layout"])["title"]["text"], tab, id, "echarts" if ec else "plot", _src=src, **o)
+    ec = c.lib in ("echarts", "d3")
+    return show(sp, (sp if ec else sp["layout"])["title"]["text"], tab, id, c.lib if ec else "plot", _src=src, **o)
 
 
 def catalog():
@@ -562,3 +552,4 @@ def demo(kind, **kw):
 from . import comp, dist, rel, time  # noqa: E402,F401  (register the Tier A families)
 from . import finance, sets  # noqa: E402,F401  (P5b Tier B; the B charts of comp/dist/rel/time live in those modules)
 from . import net  # noqa: E402,F401  (P5c Tier C, ECharts: graph, tree)
+from . import d3, geo  # noqa: E402,F401  (P8b Tier D, D3 recipes: chord, arc_diagram, ... and the map types)

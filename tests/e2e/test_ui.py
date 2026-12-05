@@ -105,7 +105,7 @@ def _scan(p, card):  # plotly / echarts state of one card -> (kind-specific read
       return { ready, dump: dump + dom, canvas: !!el.querySelector('canvas'), svg: !!el.querySelector('svg'), err: !!el.querySelector('.rerr') || el.classList.contains('err') }; }""")
 
 
-@pytest.mark.parametrize("script", ["examples/chart_gallery_b.py", "examples/chart_gallery_c.py"])
+@pytest.mark.parametrize("script", ["examples/chart_gallery_b.py", "examples/chart_gallery_c.py", "examples/chart_gallery_d.py"])
 def test_04_chart_galleries(ui, script):
     p = ui.page
     ui.open(script)
@@ -120,19 +120,19 @@ def test_04_chart_galleries(ui, script):
             c = cards.nth(i)
             c.scroll_into_view_if_needed()  # plots draw lazily (IntersectionObserver)
             kind = re.search(r"k-(\w+)", c.get_attribute("class")).group(1)
-            if kind not in ("plot", "echarts"):
+            if kind not in ("plot", "echarts", "d3"):
                 continue
             total += 1
             label = c.get_attribute("aria-label") or f"card {i}"
             try:
-                p.wait_for_function("(el) => !!el.querySelector('.js-plotly-plot, canvas, svg.main-svg, .rerr')", arg=c.element_handle(), timeout=15_000)
+                p.wait_for_function("(el) => !!el.querySelector('.js-plotly-plot, canvas, svg.main-svg, .rplot svg path, .rerr')", arg=c.element_handle(), timeout=15_000)
             except Exception:
                 bad.append(f"{label}: never rendered")
                 continue
             s = _scan(p, c)
             if s["err"]:
                 bad.append(f"{label}: error card")
-            if kind == "echarts" and not (s["canvas"] or s["svg"]):
+            if kind in ("echarts", "d3") and not (s["canvas"] or s["svg"]):
                 bad.append(f"{label}: echarts has no canvas/svg")
             if UNRESOLVED.search(s["dump"]):
                 bad.append(f"{label}: unresolved colour token {UNRESOLVED.search(s['dump']).group(0)}")

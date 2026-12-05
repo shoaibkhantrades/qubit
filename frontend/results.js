@@ -2,6 +2,7 @@
 // deps = { token, C (token reader), ic (icon), menu, toast, runsel?, colsBtn? }. Nothing here hard-codes a colour; all text via textContent.
 import { resolve, MAP } from '/static/tokens.js';
 import { echartsRenderer } from '/static/echarts.js';
+import { d3Renderer } from '/static/d3charts.js';
 import { chartDialog, toItem } from '/static/chartdlg.js';
 import { openStudio } from '/static/studio.js';
 const h = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
@@ -143,6 +144,7 @@ export function mount(container, deps) {
     table(it, body, card) { return table(it, body, card); },
   };
   R.echarts = echartsRenderer({ h, ic, C, palette, J, save, slug, toast, copyText }); // kind "echarts": frontend/echarts.js (lazy-loads the vendored ECharts on the first card)
+  R.d3 = d3Renderer({ h, ic, C, palette, J, save, slug, toast, copyText }); // kind "d3": frontend/d3charts.js (fixed named recipes; lazy-loads the vendored d3 on the first card)
   // chart dialog (chartdlg.js): its live preview reuses the card renderers on a detached card, so preview == what the card will show
   const cdenv = { h, ic, J, toast, render: (host, it) => { try { return R[it.kind](it, host, { it, base: `/api/run/${viewRun}`, body: host, key: 'preview', openMenu() {} }) || {}; } catch (e) { host.append(h('p', { className: 'rerr', textContent: e.message })); return {}; } } };
 
@@ -324,7 +326,7 @@ export function mount(container, deps) {
     ttl.ondblclick = rename;
     ttl.onkeydown = (e) => { if (e.key === 'F2') { e.preventDefault(); rename(); } else if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); place(c, cards.indexOf(c) + (e.key === 'ArrowUp' ? -1 : 1)); ttl.focus(); } };
     head.ondragstart = (e) => { if (e.target.closest('button,input')) return e.preventDefault(); drag = c; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', ''); }; head.ondragend = () => { drag = null; };
-    const src = !['plot', 'echarts'].includes(it.kind) || !it.opts?.chart ? null : it.opts.src || (it.n >= 0 && !it.opts.local ? { url: `${c.base}/item/${it.n}`, qs: '' } : null); // Edit chart: script plot made by qb.chart(editable=True) (src.parquet) or a local chart card
+    const src = !['plot', 'echarts', 'd3'].includes(it.kind) || !it.opts?.chart ? null : it.opts.src || (it.n >= 0 && !it.opts.local ? { url: `${c.base}/item/${it.n}`, qs: '' } : null); // Edit chart: script plot made by qb.chart(editable=True) (src.parquet) or a local chart card
     if (src) c.edit = () => chartDialog(cdenv, { title: 'Edit chart', ok: 'Apply', url: src.url, qs: src.qs ? () => src.qs : null, init: it.opts.chart, onApply: (res, req) => { replace(c, { ...toItem(res, { height: it.opts.height, span: it.opts.span, chart: req, src }), id: it.id, n: it.n, tab: it.tab, _key: c.key }, it); toast('Chart updated. Card menu: Undo chart edit', 'ok'); } });
     c.undo = () => c.prev && replace(c, c.prev, null);
     c.api = {};
@@ -407,7 +409,7 @@ export function mount(container, deps) {
         if (it.kind === 'text') e.text = it.text; else if (it.kind === 'metrics') e.metrics = it.metrics;
         else if (it.kind === 'plot') { const f = figure(it.spec || await J(`${c.base}/item/${it.n}/data`), 'chl'); e.fig = { data: f.data, layout: { ...f.layout, autosize: true, template: tpl } }; }
         else if (it.kind === 'table') { const r = await J(`${c.base}/item/${it.n}/rows?offset=0&limit=2000&sort=${encodeURIComponent(JSON.stringify(parseSort(it.opts?.sort, it.columns)))}&filter=[]&q=`); Object.assign(e, { cols: it.columns, rows: r.rows, total: it.rows, formats: it.opts?.formats || {} }); }
-        else if (it.kind === 'echarts') { try { e.img = await c.api.png('chl', 1280, 720, 2); } catch (x) { e.text = 'Chart not exported: ' + x.message; } } // static light-palette image: force layouts are not reproducible
+        else if (it.kind === 'echarts' || it.kind === 'd3') { try { e.img = await c.api.png('chl', 1280, 720, 2); } catch (x) { e.text = 'Chart not exported: ' + x.message; } } // static light-palette image: force layouts are not reproducible
         else if (it.kind === 'html') e.html = await (await GET(`${c.base}/item/${it.n}/data`)).text();
         else if (it.kind === 'image') e.img = await new Promise((ok) => { const fr = new FileReader(); fr.onload = () => ok(fr.result); GET(`${c.base}/item/${it.n}/data`).then((r) => r.blob()).then((b) => fr.readAsDataURL(b)); });
         data.push(e);

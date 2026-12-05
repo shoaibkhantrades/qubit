@@ -151,7 +151,7 @@ class RunStore:
 
     def chart_source(self, rid: str, n) -> Path:
         """Data behind a chart request: a table's Parquet (also derived tables, n < 0) or an editable plot's <n>.src.parquet."""
-        if isinstance(n, int) and not isinstance(n, bool) and n >= 0 and self.item(rid, n).get("kind") in ("plot", "echarts"):
+        if isinstance(n, int) and not isinstance(n, bool) and n >= 0 and self.item(rid, n).get("kind") in ("plot", "echarts", "d3"):
             p = self.dir(rid) / "data" / f"{n}.src.parquet"
             if not SRC_FILE.fullmatch(p.name) or not p.is_file():
                 raise ResultError("this plot has no editable source (draw it with qb.chart(..., editable=True))")
@@ -446,6 +446,12 @@ def chart_registry(p: Path, req: dict, sort=None, filters=None, search="") -> di
         if total > CHART_ROWS:
             out["sampled"] = [total, df.height]
         return out
+    if c.lib == "d3":  # a D3 recipe answers {kind: "d3", payload}: the viewer opens it as a d3 card
+        from qb.show import _ec, check_d3
+        pay = check_d3(_ec(sp))
+        if total > CHART_ROWS:
+            pay["sampled"] = [total, df.height]
+        return {"kind": "d3", "payload": pay}
     sp = _plain(sp)
     if total > CHART_ROWS:
         sp["sampled"] = [total, df.height]

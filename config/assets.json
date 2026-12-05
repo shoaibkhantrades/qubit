@@ -50,5 +50,29 @@
     "extract": [
       "dist/echarts.min.js"
     ]
+  },
+  "d3": {
+    "version": "7.9.0",
+    "extract": [
+      "dist/d3.min.js"
+    ]
+  },
+  "d3-cloud": {
+    "version": "1.2.7",
+    "extract": [
+      "build/d3.layout.cloud.js"
+    ]
+  },
+  "topojson-client": {
+    "version": "3.1.0",
+    "extract": [
+      "dist/topojson-client.min.js"
+    ]
+  },
+  "world-atlas": {
+    "version": "2.0.2",
+    "extract": [
+      "countries-110m.json"
+    ]
   }
 }

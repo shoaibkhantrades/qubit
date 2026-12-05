@@ -2,7 +2,7 @@
 // catalog (GET /api/charts/catalog), debounced live preview (stale requests aborted) and Add as card / Apply. Used by the table Plot button and by Edit chart (results.js).
 // The helpers below are pure (no DOM, tested through Node); the dialog gets { h, ic, J, toast, render } from results.js, so this file imports nothing.
 const PRIO = 'line bar histogram box violin heatmap corr_matrix scatter ecdf density qq candlestick waterfall control_chart correlogram'.split(' ');
-const FAM = ['comparison', 'distribution', 'composition', 'relationship', 'time', 'flow'];
+const FAM = ['comparison', 'distribution', 'composition', 'relationship', 'time', 'flow', 'geo'];
 const AGGS = ['mean', 'sum', 'count', 'median', 'min', 'max', 'first', 'last']; // = qb.charts.AGGS (a test keeps them in sync)
 const KNOWN = { agg: ['sel', AGGS], sort: ['sel', ['', 'x', '-x', 'value', '-value']], normalize: ['sel', ['none', 'percent', 'zscore']], top: ['num', 1, 1000], bins: ['num', 2, 500],
   window: ['num', 1, 10000], max_points: ['num', 100, 5e6], log: ['chk'], stacked: ['chk'], grouped: ['chk'], fmt: ['txt'] };
@@ -29,7 +29,8 @@ export function parseOpt(s) { // free-text option: '' = unset, true/false, numbe
   if (s.includes(',') && s.split(',').every((p) => p.trim() !== '' && !isNaN(+p))) return s.split(',').map(Number);
   return isNaN(+s) ? s : +s;
 }
-export const toItem = (res, extra = {}) => (res.kind === 'echarts' // a /chart answer -> card item: Plotly spec as is, ECharts as {kind, option}
+export const toItem = (res, extra = {}) => (res.kind === 'd3' // a /chart answer -> card item: Plotly spec as is, ECharts as {kind, option}, D3 as {kind, payload}
+  ? { kind: 'd3', title: res.payload?.title?.text || 'Chart', payload: res.payload, opts: { sampled: res.payload?.sampled, ...extra } } : res.kind === 'echarts'
   ? { kind: 'echarts', title: res.option?.title?.text || 'Chart', option: res.option, opts: { sampled: res.sampled, ...extra } }
   : { kind: 'plot', title: res.layout?.title?.text || 'Plot', spec: res, opts: { sampled: res.sampled, ...extra } });
 
@@ -114,7 +115,7 @@ function open({ h, ic, J, toast, render }, cfg, cat, cols) {
     const k = key(), my = ++seq; ctl = new AbortController();
     try {
       const res = await run(ctl.signal); if (my !== seq) return; last = { k, res };
-      if (!(res.kind === 'echarts' ? res.option?.series?.length : res.data?.length)) return note('empty', 'Nothing to draw for these columns');
+      if (!(res.kind === 'd3' ? res.payload?.data : res.kind === 'echarts' ? res.option?.series?.length : res.data?.length)) return note('empty', 'Nothing to draw for these columns');
       api?.destroy?.(); host.replaceChildren(); api = render(host, toItem(res)); note('ok', '');
     } catch (e) { if (e.name !== 'AbortError' && my === seq) note('err', e.message); }
   }

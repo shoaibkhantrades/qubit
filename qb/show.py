@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-KINDS = ("text", "metrics", "table", "plot", "html", "image", "echarts")
+KINDS = ("text", "metrics", "table", "plot", "html", "image", "echarts", "d3")
 _n = itertools.count(1)
 _TYPED = {"int8": "i1", "uint8": "u1", "int16": "i2", "uint16": "u2", "int32": "i4", "uint32": "u4", "float32": "f4", "float64": "f8"}
 _IMG = {b"\x89PNG": "png", b"\xff\xd8\xff": "jpg", b"GIF8": "gif", b"RIFF": "webp", b"<svg": "svg", b"<?xm": "svg"}
@@ -117,6 +117,50 @@ def check_option(opt, _key="", _d=0):
                 raise ValueError(f"echarts option: field {k!r} is not allowed (no custom drawing, remote images or file-writing UI)")
             check_option(v, k, _d + 1)
     return opt
+
+
+# ---- kind "d3": {recipe, data, opts}. The recipe NAME selects a fixed renderer in frontend/d3charts.js; data is pure JSON, opts a small whitelist. No code, no functions ----
+D3_RECIPES = {"chord", "arc_diagram", "edge_bundling", "circle_packing", "voronoi", "word_cloud", "chernoff", "choropleth", "proportional_symbol", "dot_density", "flow_map", "cartogram", "isopleth", "geo_scatter"}
+D3_OPTS = {"projection", "scheme", "rotate", "beta", "directed", "order", "levels", "power", "per", "labels", "max_words", "spin", "ncols", "seed", "relax", "unit"}
+D3_TOP = {"recipe", "data", "opts", "title", "sampled", "unmatched", "note"}
+D3_PROJ = {"naturalEarth1", "equalEarth", "mercator", "orthographic"}
+D3_MAX_BYTES = 32_000_000
+
+
+def check_d3(p, _d=0):
+    """Validate a d3 payload {recipe, data, opts, title?, sampled?, unmatched?, note?}: whitelisted recipe + option names, scalar option values, JSON-only data. Returns p."""
+    if _d == 0:
+        if not isinstance(p, dict) or p.get("recipe") not in D3_RECIPES:
+            raise ValueError(f"d3 recipe must be one of {sorted(D3_RECIPES)}, got {p.get('recipe') if isinstance(p, dict) else p!r}")
+        if set(p) - D3_TOP:
+            raise ValueError(f"d3 item: unsupported field(s) {sorted(set(p) - D3_TOP)}; allowed: {sorted(D3_TOP)}")
+        if not isinstance(p.get("data"), (dict, list)):
+            raise ValueError("d3 item needs data (a dict or list of plain JSON values)")
+        o = p.get("opts") or {}
+        if not isinstance(o, dict) or set(o) - D3_OPTS:
+            raise ValueError(f"d3 opts: unsupported field(s) {sorted(set(o) - D3_OPTS) if isinstance(o, dict) else o!r}; allowed: {sorted(D3_OPTS)}")
+        for k, v in o.items():
+            ok = v is None or isinstance(v, (bool, int, float)) or (isinstance(v, str) and len(v) <= 64) or (isinstance(v, list) and len(v) <= 4 and all(isinstance(i, (int, float)) and not isinstance(i, bool) for i in v))
+            if not ok:
+                raise ValueError(f"d3 opts.{k}: must be a number, bool, short string or a list of numbers")
+        if o.get("projection") is not None and o["projection"] not in D3_PROJ:
+            raise ValueError(f"d3 opts.projection must be one of {sorted(D3_PROJ)}")
+    if _d > 12:
+        raise ValueError("d3 data is nested too deeply")
+    if isinstance(p, str):
+        if len(p) > 2000:
+            raise ValueError("d3 data: a string is longer than 2000 characters")
+    elif isinstance(p, list):
+        for v in p:
+            check_d3(v, _d + 1)
+    elif isinstance(p, dict):
+        for k, v in p.items():
+            if k in ("__proto__", "constructor", "prototype"):
+                raise ValueError(f"d3 data: key {k!r} is not allowed")
+            check_d3(v, _d + 1)
+    elif not (p is None or isinstance(p, (bool, int, float))):
+        raise ValueError(f"d3 data must be plain JSON, got {type(p).__name__}")
+    return p
 
 
 def _write(n: int, ext: str, data: bytes) -> str:
@@ -255,6 +299,8 @@ def detect(obj) -> str:
     if isinstance(obj, dict):
         if "series" in obj and isinstance(obj["series"], (list, dict)):
             return "echarts"
+        if obj.get("recipe") in D3_RECIPES and "data" in obj:
+            return "d3"
         if "data" in obj and isinstance(obj["data"], (list, tuple)):
             return "plot"
         if obj and all(_is_scalar(v) or (isinstance(v, dict) and "value" in v) for v in obj.values()):
@@ -338,6 +384,19 @@ def show(obj, title=None, tab=None, id=None, kind=None, **opts):
             _write(n, "src.parquet", _parquet(src))
         it["file"] = _write(n, "json", data)
         return _emit(it)
+    if kind == "d3":
+        pay = check_d3(_ec(obj))
+        data = json.dumps(pay, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+        if len(data) > D3_MAX_BYTES:
+            raise ValueError(f"d3 payload is {len(data) // 10**6} MB (limit {D3_MAX_BYTES // 10**6} MB); aggregate or sample first")
+        if standalone:
+            return print(f"[d3 {pay['recipe']}: {title or 'untitled'}, {len(data)} bytes]")
+        it = _item(kind, title, tab, id, opts, file="", recipe=pay["recipe"])
+        n = it["n"]
+        if src is not None:
+            _write(n, "src.parquet", _parquet(src))
+        it["file"] = _write(n, "json", data)
+        return _emit(it)
     if kind == "image":
         data = Path(obj).read_bytes() if isinstance(obj, (str, os.PathLike)) else bytes(obj)
         ext = next((e for sig, e in _IMG.items() if data[:4].startswith(sig) or data.lstrip()[:4] == sig), "png")
@@ -401,3 +460,6 @@ def image(b, title=None, tab=None, id=None, **o):
 def echarts(option, title=None, tab=None, id=None, **o):
     """Show an ECharts option (plain JSON dict, `"@token"` colours) as a chart card."""
     return show(option, title, tab, id, "echarts", **o)
+def d3(recipe, data, title=None, tab=None, id=None, opts=None, **o):
+    """Show a fixed D3 recipe (chord, choropleth, word_cloud, ...) with plain JSON data; `opts` = recipe options (projection, scheme, ...), no code."""
+    return show({"recipe": recipe, "data": data, **({"opts": opts} if opts else {})}, title, tab, id, "d3", **o)

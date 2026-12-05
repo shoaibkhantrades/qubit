@@ -19,6 +19,14 @@
     "integrity": "sha512-hqJHYaQb5OptNunnyAnkHyM8aCjZ1MEIDTQu1iIbbTD/xops91NB5yq1ZK/dC2JDbVWtF23zUtl9JE2NqwT87A==",
     "tarball": "https://registry.npmjs.org/@xterm/xterm/-/xterm-5.5.0.tgz"
   },
+  "d3-cloud@1.2.7": {
+    "integrity": "sha512-8TrgcgwRIpoZYQp7s3fGB7tATWfhckRb8KcVd1bOgqkNdkJRDGWfdSf4HkHHzZxSczwQJdSxvfPudwir5IAJ3w==",
+    "tarball": "https://registry.npmjs.org/d3-cloud/-/d3-cloud-1.2.7.tgz"
+  },
+  "d3@7.9.0": {
+    "integrity": "sha512-e1U46jVP+w7Iut8Jt8ri1YsPOvFpg46k+K8TpCb0P+zjCkjkPnV7WzfDJzMHy1LnA+wj5pLT1wjO901gLXeEhA==",
+    "tarball": "https://registry.npmjs.org/d3/-/d3-7.9.0.tgz"
+  },
   "echarts@5.6.0": {
     "integrity": "sha512-oTbVTsXfKuEhxftHqL5xprgLoc0k7uScAwtryCgWF6hPYFLRwOUHiFmHGCBKP5NPFNkDVopOieyUqYGH8Fa3kA==",
     "tarball": "https://registry.npmjs.org/echarts/-/echarts-5.6.0.tgz"
@@ -30,5 +38,13 @@
   "plotly.js-dist-min@2.35.2": {
     "integrity": "sha512-oWDTf2kYOmTtEw3epeeSBdfH/H3OSktF0suST9oI6fIgKfbyd4MT7TPh8+CVzdHYllYon24Q0HI1hZjOnLqk6g==",
     "tarball": "https://registry.npmjs.org/plotly.js-dist-min/-/plotly.js-dist-min-2.35.2.tgz"
+  },
+  "topojson-client@3.1.0": {
+    "integrity": "sha512-605uxS6bcYxGXw9qi62XyrV6Q3xwbndjachmNxu8HWTtVPxZfEJN9fd/SZS1Q54Sn2y0TMyMxFj/cJINqGHrKw==",
+    "tarball": "https://registry.npmjs.org/topojson-client/-/topojson-client-3.1.0.tgz"
+  },
+  "world-atlas@2.0.2": {
+    "integrity": "sha512-IXfV0qwlKXpckz1FhwXVwKRjiIhOnWttOskm5CtxMsjgE/MXAYRHWJqgXOpM8IkcPBoXnyTU5lFHcYa5ChG0LQ==",
+    "tarball": "https://registry.npmjs.org/world-atlas/-/world-atlas-2.0.2.tgz"
   }
 }
