@@ -40,14 +40,15 @@ export function toast(msg, kind = 'error') {
 
 const dlg = $('#dlg');
 // ask({title, msg, value?, ok, danger}) -> true/false for confirm, trimmed string/null when `value` is given (input shown)
-export function ask({ title, msg = '', value, ok = 'OK', danger }) {
+export function ask({ title, msg = '', value, ok = 'OK', danger, alt }) { // alt: label of a 3rd button ("Don't Save"); resolves 'alt'
   return new Promise((res) => {
     const inp = $('#dlg-i'), btn = $('#dlg-ok');
+    dlg.querySelector('.alt')?.remove(); if (alt) $('#dlg-x').before(h('button', { type: 'button', className: 'btn alt', textContent: alt, onclick: () => dlg.close('alt') }));
     $('#dlg-t').textContent = title; $('#dlg-m').textContent = msg; $('#dlg-m').hidden = !msg;
     inp.hidden = value === undefined; inp.value = value ?? '';
     btn.textContent = ok; btn.className = 'btn ' + (danger ? 'danger' : 'primary');
-    dlg.returnValue = ''; dlg.onclose = () => res(dlg.returnValue === 'ok' ? (value === undefined ? true : inp.value.trim()) : value === undefined ? false : null);
-    dlg.showModal();
+    dlg.returnValue = ''; dlg.onclose = () => res(dlg.returnValue === 'ok' ? (value === undefined ? true : inp.value.trim()) : dlg.returnValue === 'alt' ? 'alt' : value === undefined ? false : null);
+    dlg.showModal(); if (alt) btn.focus(); // Enter = the safe choice (Save), never "Don't Save"
     if (value !== undefined) { inp.focus(); inp.setSelectionRange(0, value.includes('.') ? value.lastIndexOf('.') : value.length); }
   });
 }

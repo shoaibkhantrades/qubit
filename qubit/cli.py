@@ -1,10 +1,12 @@
 """qubit CLI: start | doctor | update | uninstall | version | assets | data (thin wrapper over qb.data) | sweep-bench."""
-import argparse, importlib.metadata as md, json, os, shutil, socket, subprocess, sys, tempfile
+import argparse, importlib.metadata as md, json, os, re, shutil, socket, subprocess, sys, tempfile, urllib.error, urllib.request
 from pathlib import Path
 
 from . import CONFIG, ROOT, VENDOR, WORKSPACE, __version__, assets
 
 LOCK = CONFIG / "assets.lock.json"
+RELEASES = "https://github.com/shoaibkhantrades/qubit/releases"
+_LOCAL = re.compile(r"https://|http://(127\.0\.0\.1|localhost)([:/]|$)")  # QUBIT_* URL overrides: HTTPS, or loopback for tests
 
 
 def _cfg() -> dict:
@@ -59,12 +61,70 @@ def cmd_doctor(_=None) -> int:
             row(True, "write", str(d))
         except OSError as e:
             row(False, "write", f"{d}: {e}", "move the project to a folder you can write to")
-    row(True if shutil.which("git") else None, "git", shutil.which("git") or "not found (needed for `qubit update`)")
+    row(True if shutil.which("git") else None, "git", shutil.which("git") or "not found (only needed to update a git checkout)")
     print("\nAll good." if not bad else f"\n{bad} problem(s) found.")
     return 1 if bad else 0
 
 
+def _vt(v: str) -> tuple:
+    return tuple(int(x) for x in v.split("."))
+
+
+def _latest(timeout: float = 6) -> str | None:
+    """Newest stable release from the `releases/latest` redirect (no API call, so no rate limit); None when offline."""
+    url = os.environ.get("QUBIT_LATEST_URL") or f"{RELEASES}/latest"
+    if not _LOCAL.match(url):
+        return None
+
+    class _Stop(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):
+            return None  # keep the 3xx: we only want its Location header
+
+    try:
+        urllib.request.build_opener(_Stop).open(url, timeout=timeout).close()
+    except urllib.error.HTTPError as e:
+        m = re.search(r"/tag/v(\d+\.\d+\.\d+)$", e.headers.get("Location", "") if 300 <= e.code < 400 else "")
+        return m.group(1) if m else None
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _fetch(url: str, dest: Path) -> None:
+    with urllib.request.urlopen(url, timeout=60) as r:
+        dest.write_bytes(r.read())
+
+
+def release_update(root: Path, old: str, latest=_latest, fetch=_fetch, run=subprocess.call) -> int:
+    """Install without .git: find the newest stable release and run ITS get-qubit script in this folder (update mode, data kept)."""
+    new = latest()
+    if not new:
+        print(f"ERROR: could not find the latest release (offline?). See {RELEASES}")
+        return 1
+    if _vt(new) <= _vt(old):
+        print(f"qubit {old} (already the latest release)")
+        return 0
+    win = os.name == "nt"
+    base = os.environ.get("QUBIT_BASE_URL") or f"{RELEASES}/download"
+    url = f"{base}/v{new}/get-qubit" + (".ps1" if win else ".sh")
+    cmd = [shutil.which("powershell") or "pwsh", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"] if win else ["bash"]
+    with tempfile.TemporaryDirectory() as d:
+        script = Path(d) / url.rsplit("/", 1)[1]
+        try:
+            fetch(url, script)
+        except OSError as e:
+            print(f"ERROR: download failed: {url} ({e})")
+            return 1
+        print(f"qubit {old} -> {new}")
+        rc = run(cmd + [str(script)], cwd=root)
+    if rc:
+        print("ERROR: the update failed (see above). Nothing of yours was touched; re-run it, or: uv run python -m qubit update")
+    return int(bool(rc))
+
+
 def cmd_update(_=None) -> int:
+    if not (ROOT / ".git").exists():
+        return release_update(ROOT, __version__)
     old = __version__
     for c in (["git", "pull", "--ff-only"], ["uv", "sync"]):
         try:
@@ -190,8 +250,12 @@ def cmd_sweep_bench(a) -> int:
     return 0
 
 
-def cmd_version(_=None) -> int:
+def cmd_version(a=None) -> int:
     print(f"qubit {__version__}")
+    if getattr(a, "check", False):  # never fails: offline is a normal answer
+        new = _latest(5)
+        print("Could not check for updates (offline?)." if not new else f"Update available: {new}. Run: uv run python -m qubit update"
+              if _vt(new) > _vt(__version__) else "Up to date.")
     return 0
 
 
@@ -204,9 +268,10 @@ def main(argv=None) -> None:
     st = sub.add_parser("start", help="start the server and open the browser")
     st.add_argument("--port", type=int, default=0, help="preferred port (default: 8765, else any free port)")
     st.add_argument("--no-browser", action="store_true")
-    for n, h in (("doctor", "check the installation"), ("update", "git pull + uv sync + assets"),
-                 ("assets", "download/verify frontend libraries"), ("version", "print version")):
+    for n, h in (("doctor", "check the installation"), ("update", "update to the newest release (git checkout: git pull)"),
+                 ("assets", "download/verify frontend libraries")):
         sub.add_parser(n, help=h)
+    sub.add_parser("version", help="print version").add_argument("--check", action="store_true", help="also look for a newer release (offline-safe)")
     un = sub.add_parser("uninstall", help="remove .venv and .qubit (asks first; data/sweeps only with their own yes)")
     un.add_argument("--yes", action="store_true", help="do not ask (data/sweeps are kept unless --data is given too)")
     un.add_argument("--data", action="store_true", help="with --yes: also delete data/ and sweeps/ inside the project folder")

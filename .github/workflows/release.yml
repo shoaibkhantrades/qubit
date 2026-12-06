@@ -1,0 +1,139 @@
+name: release
+# Push a tag vX.Y.Z (or vX.Y.Z-rcN / -betaN = pre-release) to publish. Manual runs (workflow_dispatch) are dry runs: the assets and the
+# rendered release notes are built and uploaded as an artifact, nothing is published. See docs/RELEASING.md.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build the assets and the notes, publish nothing (the only mode for manual runs)"
+        type: boolean
+        default: true
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  check:  # the tag, pyproject.toml, uv.lock and CHANGELOG.md must agree, and the tagged commit must be pushed to a branch
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.t.outputs.tag }}
+      version: ${{ steps.t.outputs.version }}
+      prerelease: ${{ steps.t.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: t
+        env:
+          EVENT: ${{ github.event_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT" = workflow_dispatch ]; then
+            [ "$DRY_RUN" = true ] || { echo "::error::Manual runs are dry runs only. Publish by pushing a vX.Y.Z tag."; exit 1; }
+            TAG="v$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")"
+          else
+            TAG="$REF_NAME"
+            git branch -r --contains "$GITHUB_SHA" | grep -q . || { echo "::error::Tag $TAG is not on any pushed branch. Push the commit first."; exit 1; }
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          python3 tools/release.py check "$TAG"  # also writes version= and prerelease= to GITHUB_OUTPUT
+
+  test:  # the full CI (3 OS unit tests, browser E2E, fresh install); a red CI blocks the release
+    needs: check
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Build assets and release notes
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+          PRE: ${{ needs.check.outputs.prerelease }}
+        run: |
+          EX=(--exclude "$TAG"); [ "$PRE" = true ] || EX+=(--exclude "*-*")  # a stable release compares with the previous stable tag
+          PREV=$(git describe --tags --abbrev=0 "${EX[@]}" HEAD 2>/dev/null || true)
+          python3 tools/release.py build "$TAG" dist
+          if grep -l "__VERSION__" dist/get-qubit.sh dist/get-qubit.ps1; then echo "::error::version not baked"; exit 1; fi
+          python3 tools/release_notes.py "$TAG" --dist dist --prev "$PREV" > RELEASE_NOTES.md
+          ls -l dist; cat RELEASE_NOTES.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ needs.check.outputs.tag }}
+          path: |
+            dist/
+            RELEASE_NOTES.md
+          retention-days: 14
+
+  publish:
+    needs: [check, test, build]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-${{ needs.check.outputs.tag }}
+      - name: Create the GitHub release
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+          VERSION: ${{ needs.check.outputs.version }}
+          PRE: ${{ needs.check.outputs.prerelease }}
+        run: |
+          args=(--verify-tag --title "Qubit $VERSION" --notes-file RELEASE_NOTES.md)
+          if [ "$PRE" = true ]; then args+=(--prerelease); else args+=(--latest); fi  # a pre-release never becomes "latest"
+          gh release create "$TAG" dist/* "${args[@]}"
+
+  verify:  # the REAL published command, on a clean runner folder: version, doctor, server start
+    needs: [check, publish]
+    if: github.event_name == 'push'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, sh: bash}
+          - {os: macos-latest, sh: bash}
+          - {os: windows-latest, sh: bash}        # Git Bash
+          - {os: windows-latest, sh: powershell}  # Windows PowerShell 5.1
+          - {os: windows-latest, sh: pwsh}        # PowerShell 7
+    env:
+      TAG: ${{ needs.check.outputs.tag }}
+      VERSION: ${{ needs.check.outputs.version }}
+      PRE: ${{ needs.check.outputs.prerelease }}
+    steps:
+      - name: Install with the published command (Bash)
+        if: matrix.sh == 'bash'
+        run: |
+          mkdir "$RUNNER_TEMP/fresh" && cd "$RUNNER_TEMP/fresh"
+          if [ "$PRE" = true ]; then P="download/$TAG"; else P="latest/download"; fi  # a pre-release is not "latest": use its pinned URL
+          curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/$P/get-qubit.sh" | bash
+      - name: Install with the published command (PowerShell)
+        if: matrix.sh != 'bash'
+        shell: ${{ matrix.sh }}
+        run: |
+          $d = Join-Path $env:RUNNER_TEMP "fresh"; New-Item -ItemType Directory $d | Out-Null; Set-Location $d
+          $p = if ($env:PRE -eq "true") { "download/$($env:TAG)" } else { "latest/download" }
+          irm "https://github.com/$($env:GITHUB_REPOSITORY)/releases/$p/get-qubit.ps1" | iex
+      - name: Put the installed uv on PATH for the next steps
+        run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: qubit version, doctor, server start
+        run: |
+          cd "$RUNNER_TEMP/fresh"
+          got=$(uv run python -m qubit version | awk '{print $2}'); want="${VERSION%%-*}"
+          [ "$got" = "$want" ] || { echo "::error::installed $got, expected $want"; exit 1; }
+          uv run python -m qubit doctor
+          uv run python tests/smoke_start.py

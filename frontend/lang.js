@@ -146,5 +146,10 @@ export function initLang({ monaco: M, editor, $, h, ic, token, tabs, open, toast
     if (path.startsWith('qb/')) { src.getAction('editor.action.peekDefinition')?.run(); return true; }
     open(path).then(() => { if (sel) { const ln = sel.startLineNumber ?? sel.lineNumber; editor.setPosition({ lineNumber: ln, column: sel.startColumn ?? sel.column }); editor.revealLineInCenter(ln); } editor.focus(); }); return true;
   } });
-  return { lintNow, beforeSave };
+  // Problems context menu support (items live in panelmenus.js): the menu reads rows and applies edits through this small surface
+  const modelOf = (p) => { for (const t of tabs.values()) if (t.path === p) return t.model; }, fresh = (m) => st.get(m)?.ver === m.getVersionId();
+  const fixAll = () => { let n = 0; for (const [m, s] of st) { if (!fresh(m)) continue; const ds = safeEdits(m, s); if (ds.length) { m.pushEditOperations([], ds.flatMap((x) => x.fix.edits.map((e) => ({ range: rng(e.line, e.col, e.end_line, e.end_col), text: e.text }))), () => null); n += ds.length; } } return n; };
+  const problems = { pane, rows: () => rows, cur: () => cur, select: (i) => { cur = i; mark(); }, go, model: modelOf, fresh, fixAll, errOnly: () => onlyErr, toggleErr: () => flt.click(), relint: () => { for (const m of st.keys()) lintNow(m); },
+    fixable: () => [...st].reduce((n, [m, s]) => n + (fresh(m) ? safeEdits(m, s).length : 0), 0) };
+  return { lintNow, beforeSave, problems };
 }

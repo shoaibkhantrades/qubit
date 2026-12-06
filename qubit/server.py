@@ -1,5 +1,5 @@
 """Qubit local server: FastAPI + WebSocket. Loopback only; Host/Origin checked; token required."""
-import asyncio, atexit, mimetypes, os, secrets, shutil, signal, socket, subprocess, sys, webbrowser
+import asyncio, atexit, hashlib, mimetypes, os, secrets, shutil, signal, socket, subprocess, sys, webbrowser
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 
@@ -163,21 +163,28 @@ def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, fr
 
     @app.get("/api/health")
     def health():
-        return {"ok": True, "version": __version__, "python": sys.version.split()[0], "running": runner.busy}
+        return {"ok": True, "version": __version__, "python": sys.version.split()[0], "running": runner.busy,
+                "ws": hashlib.sha1(str(workspace).encode()).hexdigest()[:10]}  # workspace id (not the path): keys the editor's saved tabs
 
     @app.get("/api/tree")
     def tree():
         return walk(workspace)
 
+    def stat_of(p):  # mtime in microseconds (exact in a JS double) + size + absolute path: external-change detection in the editor
+        s = p.stat()
+        return {"mtime": s.st_mtime_ns // 1000, "size": s.st_size, "abs": str(p)}
+
     @app.get("/api/file")
-    def read_file(path: str):
+    def read_file(path: str, stat: bool = False):  # stat=1: metadata only (cheap poll), 404 when the file is gone
         p = P(path)
         if not p.is_file():
             raise HTTPException(404, "not a file")
+        if stat:
+            return stat_of(p)
         if p.stat().st_size > MAX_BODY:
             raise HTTPException(413, "file too large")
         try:
-            return {"content": p.read_text("utf-8")}
+            return {"content": p.read_text("utf-8"), **stat_of(p)}
         except UnicodeDecodeError:
             raise HTTPException(415, "not a UTF-8 text file")
 
@@ -191,7 +198,7 @@ def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, fr
             tmp = p.with_name(p.name + ".qubit-tmp")
             tmp.write_bytes(b.content.replace("\r\n", "\n").encode("utf-8"))  # workspace files are always LF
             os.replace(tmp, p)
-        return {"ok": True}
+        return {"ok": True, **stat_of(p)}
 
     @app.post("/api/create")
     def create(b: CreateBody):

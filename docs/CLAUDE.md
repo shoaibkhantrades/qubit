@@ -334,6 +334,7 @@ Browser UI (Monaco + xterm console + Results panel) <-WebSocket-> FastAPI server
 ## Folders
 
 ```
+scripts/  get-qubit.sh get-qubit.ps1 (release bootstrap, version baked at build)   tools/  third_party.py release.py release_notes.py (release helpers, stdlib only)
 qubit/    server.py runner.py results.py assets.py cli.py paths.py lang.py session.py term.py   (platform code; lang.py = Ruff/Jedi editor tools, P7a; session.py = cells, term.py = shell, P7b)
 qb/       user-facing library (import qb); show.py = result protocol; data/ = crypto data layer (binance.py store.py fetch.py sample.py);
           research: result.py (Result + view registry) perf.py trades.py backtest.py ta.py stats.py study.py; charts/ (chart registry package);
@@ -438,6 +439,13 @@ protects the token and the workspace from OTHER origins and local mistakes, not 
   Before a release: `uvx pip-audit` on `uv export` and the npm advisory check in `docs/RELEASING.md`.
 - **Accepted / out of scope**: other local users or malware on the same machine, a malicious mirror set by `QUBIT_MIRROR` (it can serve
   bad data with a matching checksum), user code itself (it is the user's). Report issues: `SECURITY.md`.
+
+## Release flow (Q4; `scripts/`, `tools/release*.py`, `.github/workflows/release.yml`, `docs/RELEASING.md`)
+
+- Tag `vX.Y.Z` (or `-rcN`/`-betaN` = pre-release, never "latest") -> `release.yml`: `tools/release.py check` (tag = pyproject = uv.lock, CHANGELOG `## [X.Y.Z]` exists) -> full `ci.yml` (`workflow_call`) -> `release.py build` (`git archive --prefix=qubit-X/` tar.gz + zip, baked `get-qubit.*`, `SHA256SUMS`) + `release_notes.py` -> `gh release create` -> `verify` runs the published command on 3 OS. Manual runs are dry runs (artifact only).
+- User command: `.../releases/latest/download/get-qubit.sh | bash` (PowerShell: `irm .../get-qubit.ps1 | iex`); pinned `.../releases/download/vX.Y.Z/...`. README only holds the latest URLs (a test keeps README, release page and `cli.RELEASES` in sync).
+- Bootstrap contract (both scripts, tested in `tests/test_bootstrap.py`): target = current folder if empty/hidden-only or already Qubit, else `./qubit-X`; `--here` / `--dir NAME` (PowerShell: `QUBIT_HERE` / `QUBIT_DIR`); HTTPS only (loopback http for tests); SHA256SUMS check, then member paths (no absolute, drive, backslash, `..`, links) BEFORE extracting; nothing is overwritten (clash = abort); existing install = update mode (never `workspace/` except `examples/`, `data/`, `sweeps/`, `.qubit/`, `.venv/`; replaced files to `.qubit/backup-<ts>/`); then `install.sh`/`install.ps1` (`uv sync --locked`, assets, doctor). Env: `QUBIT_VERSION`, `QUBIT_BASE_URL`, `QUBIT_SKIP_SETUP=1`. `.ps1` stays ASCII + CRLF and never calls `exit` when piped (it would close the window).
+- `qubit update`: `.git` present = `git pull --ff-only` + `uv sync`; else `cli.release_update` (newest release from the `releases/latest` redirect, `QUBIT_LATEST_URL` for tests). `qubit version --check` never fails offline.
 
 ## Rules for future code
 

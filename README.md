@@ -8,23 +8,34 @@ Research tool, not financial advice.
 
 <!-- Screenshots: add real PNGs to docs/img/ (see docs/img/README.md), then reference them here. -->
 
+[![Latest release](https://img.shields.io/github/v/release/shoaibkhantrades/qubit?label=release)](https://github.com/shoaibkhantrades/qubit/releases/latest)
+
 ## Install (one command)
 
-Needs Git and an internet connection. Everything else (uv, Python 3.12, packages) is installed for you, without admin rights.
+Open a terminal in an **empty folder**: Qubit is installed into the **current folder**. You need an internet connection; no git and
+no admin rights (uv, Python 3.12 and the packages are installed for you).
 
-**Git Bash / macOS / Linux**
+**macOS / Linux / Git Bash**
 
 ```bash
-git clone https://github.com/shoaibkhantrades/qubit.git && cd qubit && bash install.sh
+curl -fsSL https://github.com/shoaibkhantrades/qubit/releases/latest/download/get-qubit.sh | bash
 ```
 
 **Windows PowerShell**
 
 ```powershell
-git clone https://github.com/shoaibkhantrades/qubit.git; cd qubit; .\install.ps1
+irm https://github.com/shoaibkhantrades/qubit/releases/latest/download/get-qubit.ps1 | iex
 ```
 
-If PowerShell blocks the script: `powershell -ExecutionPolicy Bypass -File .\install.ps1`.
+The command downloads the newest stable release, checks its SHA-256 checksum, then sets everything up. If the current folder is
+not empty, Qubit goes into a `qubit-<version>` subfolder and nothing is overwritten. Pick the folder yourself with
+`... | bash -s -- --dir lab` (PowerShell: run `$env:QUBIT_DIR = "lab"` first).
+
+- **Update**: in the Qubit folder run `uv run python -m qubit update` (or run the install command again there). Your `workspace/`
+  (except `examples/`), `data/` and `sweeps/` are never touched; replaced files are saved in `.qubit/backup-<time>/`.
+- **A specific version**: every [release page](https://github.com/shoaibkhantrades/qubit/releases) has its own pinned command.
+- **From source** (developers): `git clone https://github.com/shoaibkhantrades/qubit.git`, then `bash install.sh` (PowerShell:
+  `.\install.ps1`, or `powershell -ExecutionPolicy Bypass -File .\install.ps1` if it is blocked).
 
 ## 1-minute demo: install, start, null test
 
@@ -55,13 +66,13 @@ Upload `docs/CLAUDE.md` to the assistant and ask for a script; `docs/PROMPTS.md`
 
 ## Requirements
 
-Git, internet for the install and for downloading data, about 600 MB of disk for the environment (more for stored data:
+Internet for the install and for downloading data (Git only if you work from source), about 600 MB of disk for the environment (more for stored data:
 1m candles for many symbols grow quickly). Windows 10+, macOS or Linux; a modern Chromium/Firefox/Safari browser.
 
 ## Commands
 
 `qubit start | doctor | update | uninstall | version | assets | data ... | sweep-bench` (run as `uv run qubit <command>`).
-`qubit update` pulls the latest code and refreshes dependencies. `qubit uninstall` removes `.venv` and `.qubit` after asking, and
+`qubit update` moves to the newest release (a git checkout does `git pull`) and refreshes dependencies; `qubit version --check` says if one exists. `qubit uninstall` removes `.venv` and `.qubit` after asking, and
 asks separately before deleting stored data or sweep results; your `workspace/` is never touched.
 
 ## Troubleshooting

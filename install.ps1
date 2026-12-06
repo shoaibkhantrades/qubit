@@ -11,10 +11,6 @@ function Run($what) {
   if ($LASTEXITCODE -ne 0) { Die $what }
 }
 
-if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
-  Die "git not found. Install Git from https://git-scm.com/downloads and re-run this script."
-}
-
 $env:Path = "$env:USERPROFILE\.local\bin;$env:USERPROFILE\.cargo\bin;$env:Path"
 if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
   Say "Installing uv (user-level, official installer from astral.sh)"
@@ -27,7 +23,7 @@ if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
 Say ("uv " + ((uv --version) -replace "^uv ", ""))
 
 Say "Installing Python 3.12 and dependencies (uv sync)"
-Run "uv sync failed (network? disk space?). Fix the error above and re-run." uv sync
+Run "uv sync failed (network? disk space?). Fix the error above and re-run." uv sync --locked
 
 Say "Downloading frontend libraries (npm registry, sha512-verified)"
 Run "Frontend library download failed. Check your internet connection/proxy and re-run." uv run python -m qubit assets
@@ -35,4 +31,4 @@ Run "Frontend library download failed. Check your internet connection/proxy and 
 Say "Running checks"
 Run "qubit doctor reported problems (see above)." uv run python -m qubit doctor
 
-Say "Done. Start Qubit by double-clicking start.bat"
+if (-not $env:QUBIT_BOOTSTRAP) { Say "Done. Start Qubit by double-clicking start.bat" }

@@ -12,6 +12,7 @@
 <!-- xterm and Plotly UMD must load BEFORE the Monaco AMD loader, otherwise it registers as an AMD module instead of a global -->
 <script src="/vendor/@xterm/xterm/lib/xterm.js"></script>
 <script src="/vendor/@xterm/addon-fit/lib/addon-fit.js"></script>
+<script src="/vendor/@xterm/addon-search/lib/addon-search.js"></script>
 <script src="/vendor/plotly.js-dist-min/plotly.min.js"></script>
 <script src="/vendor/monaco-editor/min/vs/loader.js"></script>
 </head>
@@ -34,8 +35,9 @@
     </aside>
     <div class="split v" role="separator" aria-orientation="vertical" aria-label="Resize explorer" tabindex="0" data-var="--explorer-w" data-axis="x" data-sign="1"></div>
     <section id="center">
-      <div id="tabrow"><div id="tabs" role="tablist" aria-label="Open files"></div><span class="seg"><button id="run" class="btn primary" title="Run current file (Mod+Enter)"><i data-i="play"></i>Run</button><button id="stop" class="btn stop sq" title="Stop the running script (Mod+.)" aria-label="Stop" disabled><i data-i="stop"></i></button></span></div>
+      <div id="tabrow"><div id="tabs" role="tablist" aria-label="Open files"></div><span class="tabnav"><button id="tab-l" class="ib" aria-label="Scroll tabs left" title="Scroll tabs left" disabled hidden><i data-i="left"></i></button><button id="tab-r" class="ib" aria-label="Scroll tabs right" title="Scroll tabs right" disabled hidden><i data-i="right"></i></button><button id="tab-all" class="ib" aria-label="All open files" title="All open files" aria-haspopup="menu" hidden><i data-i="chev" class="rot90"></i></button><button id="tab-new" class="ib" aria-label="New untitled file" title="New untitled file (Alt+U)"><i data-i="plus"></i></button></span><span class="seg"><button id="run" class="btn primary" title="Run current file (Mod+Enter)"><i data-i="play"></i>Run</button><button id="stop" class="btn stop sq" title="Stop the running script (Mod+.)" aria-label="Stop" disabled><i data-i="stop"></i></button></span></div>
       <div id="editor-wrap">
+        <div id="conflict" role="alert" hidden></div>
         <div id="editor"></div>
         <div id="empty"><div class="welcome">
           <div class="wm big" aria-hidden="true"><b>Q</b>ubit</div>
@@ -47,7 +49,11 @@
             <dt>Run cell (# %%)</dt><dd><kbd data-k="Shift"></kbd><kbd>Enter</kbd></dd>
             <dt>Run all cells</dt><dd><kbd data-k="Mod"></kbd><kbd data-k="Shift"></kbd><kbd>Enter</kbd></dd>
             <dt>Stop run</dt><dd><kbd data-k="Mod"></kbd><kbd>.</kbd></dd>
+            <dt>Quick open file</dt><dd><kbd data-k="Mod"></kbd><kbd>P</kbd></dd>
+            <dt>Switch recent tab</dt><dd><kbd data-k="Alt"></kbd><kbd>Q</kbd></dd>
             <dt>Close tab</dt><dd><kbd data-k="Alt"></kbd><kbd>W</kbd></dd>
+            <dt>Reopen closed tab</dt><dd><kbd data-k="Alt"></kbd><kbd data-k="Shift"></kbd><kbd>T</kbd></dd>
+            <dt>Toggle word wrap</dt><dd><kbd data-k="Alt"></kbd><kbd>Z</kbd></dd>
             <dt>Toggle explorer</dt><dd><kbd data-k="Mod"></kbd><kbd>B</kbd></dd>
             <dt>Toggle panel</dt><dd><kbd data-k="Mod"></kbd><kbd>J</kbd></dd>
             <dt>Toggle output</dt><dd><kbd data-k="Mod"></kbd><kbd data-k="Alt"></kbd><kbd>B</kbd></dd>
@@ -75,7 +81,7 @@
       <button class="rail" id="rail-results" title="Show Output (Mod+Alt+B)"><i data-i="chart"></i><span>Output</span></button>
     </aside>
   </main>
-  <footer id="status"><span id="st-conn" data-s="idle"><i class="dot"></i>Connecting</span><span id="st-py"></span><span class="sp"></span><button id="st-sess" class="chip" hidden title="Session: variables survive between cells (click for the menu)" aria-label="Session menu">Session off</button><span id="st-lt" role="status" hidden>Language tools offline</span><button id="st-fmt" class="chip" aria-pressed="false" title="Format on save with Ruff (off)">Format on save</button><span id="st-lang"></span><span id="st-pos"></span><span>UTF-8</span><span>LF</span><span id="st-run" data-s="idle">Idle</span></footer>
+  <footer id="status"><span id="st-conn" data-s="idle"><i class="dot"></i>Connecting</span><span id="st-py"></span><span class="sp"></span><button id="st-sess" class="chip" hidden title="Session: variables survive between cells (click for the menu)" aria-label="Session menu">Session off</button><span id="st-lt" role="status" hidden>Language tools offline</span><button id="st-fmt" class="chip" aria-pressed="false" title="Format on save with Ruff (off)">Format on save</button><button id="st-wrap" class="chip" hidden title="Word wrap">Wrap: off</button><button id="st-eo" class="chip" aria-haspopup="menu" title="Editor options: minimap, whitespace, line numbers, font size">Editor</button><span id="st-lang"></span><span id="st-pos"></span><span>UTF-8</span><span>LF</span><span id="st-run" data-s="idle">Idle</span></footer>
 </div>
 <dialog id="dlg" aria-labelledby="dlg-t"><form method="dialog"><h2 id="dlg-t"></h2><p id="dlg-m"></p><input id="dlg-i" aria-labelledby="dlg-t" spellcheck="false" autocomplete="off"><div class="btns"><button type="button" id="dlg-x" class="btn">Cancel</button><button id="dlg-ok" class="btn" value="ok">OK</button></div></form></dialog>
 <div id="ctx" role="menu" hidden></div>

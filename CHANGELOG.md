@@ -5,6 +5,24 @@ All notable changes. Versions follow [semver](https://semver.org); the version l
 
 ## [Unreleased]
 
+### Added
+
+- **Release flow.** Every GitHub release now carries `get-qubit.sh` / `get-qubit.ps1` (version baked in), `qubit-X.tar.gz`, `qubit-X.zip` and
+  `SHA256SUMS`, and a release page with the install commands, "what's new" from this file, the upgrade command, requirements and checksums.
+  `curl -fsSL https://github.com/shoaibkhantrades/qubit/releases/latest/download/get-qubit.sh | bash` (PowerShell: `irm .../get-qubit.ps1 | iex`)
+  installs the newest stable release into the current folder: no git, no admin rights, SHA-256 verified, archive paths checked before extracting.
+  In an existing Qubit folder it updates: `workspace/` (except `examples/`), `data/`, `sweeps/`, `.qubit/` and `.venv/` are never touched and replaced
+  files are saved in `.qubit/backup-<time>/`. Files that a newer release deleted stay on disk.
+- `qubit update` on an install without `.git` finds the newest release (from the `releases/latest` redirect, no API) and runs that release's script;
+  a git checkout still does `git pull --ff-only` + `uv sync`. `qubit version --check` reports a newer release and never fails offline.
+- `.github/workflows/release.yml` (tag `v*`; `-rcN`/`-betaN` = pre-release; manual run = dry run), `tools/release.py` (bump, check, build),
+  `tools/release_notes.py`, `docs/RELEASING.md`, `tests/test_bootstrap.py`.
+
+### Changed
+
+- `install.sh` / `install.ps1` no longer need git and use `uv sync --locked`. The README install section uses the one-command installer.
+- `ci.yml` is reusable (`workflow_call`) and no longer runs a second time on tag pushes.
+
 ### Removed
 
 - **Studio mode** (the P8a recording stage: `frontend/studio.js`, the card menu entry, the `#studio` header button, the

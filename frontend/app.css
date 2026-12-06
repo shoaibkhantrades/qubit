@@ -243,3 +243,26 @@ dialog input:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 1px var
 /* Phase 7b: session cells (state bar per cell, status chip; tokens only) */
 .cell-running,.cell-ok,.cell-error{width:3px!important;margin-left:3px}.cell-running{background:var(--accent)}.cell-ok{background:var(--gain)}.cell-error{background:var(--loss)}
 #st-sess[data-s=busy]{color:var(--accent)}#st-sess[data-s=idle]{color:var(--text)}#st-sess[hidden]{display:none}
+
+/* Q2: shared context menu (ctxmenu.js), tab system (tabs.js), quick open / switcher (quickopen.js), external-change bar (extchange.js); tokens only */
+.cm{position:fixed;z-index:60;min-width:200px;max-width:min(420px,92vw);max-height:calc(100vh - 8px);overflow:auto;padding:4px;background:var(--raised);border:1px solid var(--line2);border-radius:var(--r2);box-shadow:var(--shadow);animation:pop .1s ease-out;font:12px var(--ui);color:var(--text)}
+.cm:focus{outline:0}.cm hr{height:1px;margin:4px 2px;border:0;background:var(--line2)}.cm-h{padding:6px 8px 2px;font:700 11px var(--ui);letter-spacing:.06em;text-transform:uppercase;color:var(--dim)}
+.cm-i{display:flex;align-items:center;gap:8px;width:100%;min-height:28px;padding:0 8px;border-radius:var(--r1);text-align:left;color:inherit}.cm-i:hover,.cm-i:focus-visible{background:var(--hover);outline:0}
+.cm-i.bad{color:var(--loss)}.cm-i[aria-disabled=true]{color:var(--dim);opacity:.55;cursor:default}.cm-c{display:inline-grid;place-items:center;width:16px;flex:none}.cm-i[role=menuitemcheckbox][aria-checked=false] .cm-c .ic{visibility:hidden}
+.cm-l{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.cm kbd{margin-left:16px;border:0;background:none;padding:0}
+.tabnav{display:flex;flex:none;align-items:center;gap:2px;padding:0 4px}.tabnav .ib[hidden]{display:none}
+.tab.preview .nm{font-style:italic}.tab .dir{color:var(--dim);font-size:11px;margin-left:-3px}.tab.gone .nm{text-decoration:line-through;color:var(--dim)}
+.tab.pinned{padding:0 9px;gap:0}.tab.pinned .nm,.tab.pinned .dir{display:none}.tab .pin{display:none;place-items:center;width:18px;height:18px;border-radius:var(--r1);color:var(--accent)}.tab.pinned .pin{display:grid;margin-left:4px}.tab.pinned .x{display:none}.tab .pin:hover{background:var(--hover)}.tab .pin svg{width:12px;height:12px}
+.tab.pinned.dirty::after{content:"";position:absolute;right:4px;top:6px;width:6px;height:6px;border-radius:50%;background:var(--amber)}
+.tab.dropL::after,.tab.dropR::after{content:"";position:absolute;top:4px;bottom:4px;width:2px;background:var(--accent)}.tab.dropL::after{left:-1px}.tab.dropR::after{right:-1px}.tab.dragging{opacity:.45}
+#conflict{position:absolute;top:0;left:0;right:0;z-index:3;display:flex;align-items:center;gap:8px;height:34px;padding:0 10px;background:var(--raised);border-bottom:1px solid var(--amber);font:12px var(--ui)}
+#conflict .msg{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#conflict .btn{height:24px;padding:0 10px;font-size:12px}#editor-wrap.conf #editor{top:34px}
+dialog.ovl{width:min(560px,92vw);max-height:70vh;margin-top:12vh;padding:0}dialog.ovl[open]{display:grid;grid-template-rows:auto minmax(0,1fr)}dialog.ovl input{height:34px;margin:10px;padding:0 10px;font:13px var(--mono);background:var(--ink);color:var(--text);border:1px solid var(--line2);border-radius:var(--r1)}
+dialog.ovl input:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}.ovl-l{overflow:auto;padding:0 6px 6px;margin:0}.ovl-l:focus{outline:0}.ovl-h{margin:0;padding:10px 12px 4px;font:700 11px var(--ui);letter-spacing:.06em;text-transform:uppercase;color:var(--dim)}
+.ovl-i{display:flex;align-items:baseline;gap:10px;padding:5px 8px;border-radius:var(--r1);cursor:pointer;white-space:nowrap}.ovl-i[aria-selected=true]{background:var(--hover);box-shadow:inset 2px 0 0 var(--accent)}.ovl-i .nm{overflow:hidden;text-overflow:ellipsis}.ovl-i .dr{color:var(--dim);font-size:11px;overflow:hidden;text-overflow:ellipsis}.ovl-i .dd{color:var(--amber)}
+.ovl-i mark{background:none;color:var(--accent);font-weight:500}.ovl-e{padding:12px;color:var(--dim);text-align:center}
+dialog.diff{width:min(1100px,96vw);height:min(640px,88vh);margin:auto;padding:0}dialog.diff[open]{display:grid;grid-template-rows:auto minmax(0,1fr)}.diff .hd{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line2)}.diff .hd b{flex:1;font:700 14px var(--head)}.diff .hd .btn{height:26px;padding:0 10px;font-size:12px}.diff .host{min-height:0}
+/* Q3: panel context menus (panelmenus.js): find bar over xterm panes */
+.rot270{transform:rotate(270deg)}.findbar{position:absolute;top:6px;right:18px;z-index:3;display:flex;align-items:center;gap:2px;padding:3px 4px 3px 6px;background:var(--raised);border:1px solid var(--line2);border-radius:var(--r2);box-shadow:var(--shadow)}
+.findbar[hidden]{display:none}.findbar input{width:170px;height:22px;padding:0 6px;font:12px var(--mono);color:var(--text);background:var(--ink);border:1px solid var(--line2);border-radius:var(--r1)}.findbar input:focus{outline:0;border-color:var(--accent)}
+.fcount{min-width:44px;padding:0 6px;font:11px var(--mono);color:var(--dim);text-align:center}

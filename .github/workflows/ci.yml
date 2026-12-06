@@ -1,5 +1,9 @@
 name: ci
-on: [push, pull_request]
+on:
+  push:
+    branches: ["**"]  # tag pushes are handled by release.yml, which calls this workflow
+  pull_request:
+  workflow_call:
 permissions:
   contents: read
 concurrency:

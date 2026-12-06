@@ -4,6 +4,10 @@ import { mount } from '/static/results.js';
 import { initLang } from '/static/lang.js';
 import { initCells } from '/static/cells.js';
 import { $, h, C, ic, toast, ask, menu } from '/static/ui.js';
+import { ctxMenu, bindContext } from '/static/ctxmenu.js';
+import { initEditorOptions } from '/static/editopts.js';
+import { initTabs } from '/static/tabs.js';
+import { initPanelMenus, lsGet, lsSet } from '/static/panelmenus.js';
 if (!window.Terminal || !window.FitAddon || !window.require) {
   document.body.innerHTML = '<pre class="fatal">Frontend libraries are missing.\nRun:  uv run qubit assets   (or: bash install.sh)\nThen reload this page.</pre>';
   throw new Error('vendor libraries missing');
@@ -21,7 +25,7 @@ for (const e of document.querySelectorAll('[title*=Mod],[title*=Alt]')) e.title 
 async function api(url, method = 'GET', body) {
   const r = await fetch(url, { method, headers: { 'X-Qubit-Token': TOKEN, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body && JSON.stringify(body) });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.detail || j.error || r.statusText);
+  if (!r.ok) throw Object.assign(new Error(j.detail || j.error || r.statusText), { status: r.status });
   return j;
 }
 
@@ -93,14 +97,15 @@ await Promise.all(['400 13px "JetBrains Mono"', '500 13px "JetBrains Mono"', '40
 const ANSI = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white', 'brightBlack', 'brightRed', 'brightGreen', 'brightYellow', 'brightBlue', 'brightMagenta', 'brightCyan', 'brightWhite'];
 const termTheme = () => ({ background: C('ink'), foreground: C('text'), selectionBackground: C('accent') + '55', cursor: C('ink'), ...Object.fromEntries(ANSI.map((k, i) => [k, C('a' + i)])) });
 let buf = '', raf = 0;
-const term = new Terminal({ disableStdin: true, convertEol: true, scrollback: 100000, fontFamily: MONO, fontSize: 13, fontWeight: '400', fontWeightBold: '500', lineHeight: 1.25, cursorBlink: false, minimumContrastRatio: 4.5, theme: termTheme() });
+const term = new Terminal({ disableStdin: true, allowProposedApi: true, rightClickSelectsWord: false, convertEol: true, scrollback: 100000, fontFamily: MONO, fontSize: 13, fontWeight: '400', fontWeightBold: '500', lineHeight: 1.25, cursorBlink: false, minimumContrastRatio: 4.5, theme: termTheme() });
 const fit = new FitAddon.FitAddon();
 term.loadAddon(fit);
 term.open($('#p-console'));
 const resetTerm = () => { buf = ''; term.reset(); term.write('\x1b[?25l'); };
 resetTerm();
 new ResizeObserver(() => { try { fit.fit(); term.refresh(0, term.rows - 1); } catch { /* pane hidden */ } }).observe($('#p-console')); // refresh: xterm can stay blank after its pane was display:none
-const out = (s) => { $('#con-empty').hidden = true; buf += s; raf ||= requestAnimationFrame(() => { term.write(buf); buf = ''; raf = 0; }); };
+let autoScroll = lsGet('qubit.con.autoscroll', true), lastRun = {}; // lastRun {path, code, stopped}: context for the console menu (Copy for Claude)
+const out = (s) => { $('#con-empty').hidden = true; buf += s; raf ||= requestAnimationFrame(() => { const y = term.buffer.active.viewportY, t = buf; buf = ''; raf = 0; term.write(t, () => { if (!autoScroll) term.scrollToLine(y); }); }); };
 $('#clear').onclick = () => { resetTerm(); $('#con-empty').hidden = false; };
 $('#copy').onclick = guard(async () => {
   let text = term.getSelection();
@@ -119,7 +124,7 @@ let sh = null, shWs = null, shFit = null, shLive = false;
 const shTheme = () => ({ ...termTheme(), cursor: C('accent'), cursorAccent: C('ink') });
 function shellStart(fresh) {
   if (!sh) {
-    sh = new Terminal({ cursorBlink: true, scrollback: 10000, fontFamily: MONO, fontSize: 13, fontWeight: '400', fontWeightBold: '500', lineHeight: 1.2, minimumContrastRatio: 4.5, theme: shTheme() });
+    sh = new Terminal({ cursorBlink: true, allowProposedApi: true, rightClickSelectsWord: false, scrollback: 10000, fontFamily: MONO, fontSize: 13, fontWeight: '400', fontWeightBold: '500', lineHeight: 1.2, minimumContrastRatio: 4.5, theme: shTheme() });
     shFit = new FitAddon.FitAddon(); sh.loadAddon(shFit); sh.open($('#p-terminal'));
     sh.attachCustomKeyEventHandler((e) => { // Ctrl+C copies a selection (else ^C goes to the shell); Ctrl+V / Ctrl+Shift+V = native paste event
       if (e.type !== 'keydown' || !(e.ctrlKey || e.metaKey) || e.altKey) return true;
@@ -179,7 +184,11 @@ addEventListener('keydown', (e) => { // global shortcuts: capture phase, so Mona
   const is = (code, ch) => e.code === code || k === ch; // e.code is layout-independent; e.key fallback covers odd layouts
   const act = mod && k === 's' ? saveActive : mod && !e.shiftKey && e.key === 'Enter' ? runCurrent : mod && e.key === '.' ? stopRun
     : mod && !e.shiftKey && !e.altKey && is('KeyB', 'b') ? () => togglePanel('explorer') : mod && !e.shiftKey && !e.altKey && is('KeyJ', 'j') ? () => togglePanel('bottom') : mod && !e.shiftKey && e.altKey && is('KeyB', 'b') ? () => togglePanel('results')
-    : alt && is('KeyN', 'n') ? create(e.shiftKey) : alt && is('KeyW', 'w') ? () => closeTab(active) : null;
+    : alt && is('KeyN', 'n') ? create(e.shiftKey) : alt && !e.shiftKey && is('KeyW', 'w') ? () => closeTab(active)
+    : alt && e.shiftKey && is('KeyT', 't') ? () => T.reopen() : alt && !e.shiftKey && is('BracketLeft', '[') ? () => T.step(-1) : alt && !e.shiftKey && is('BracketRight', ']') ? () => T.step(1)
+    : alt && !e.shiftKey && /^Digit[1-9]$/.test(e.code) ? () => T.jump(+e.code.slice(5)) : alt && e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') ? () => T.move(active, e.key === 'ArrowLeft' ? -1 : 1)
+    : alt && !e.shiftKey && is('KeyU', 'u') ? newUntitled
+    : alt && !e.shiftKey && is('KeyZ', 'z') ? () => eo.toggleWrap() : alt && is('Equal', '=') ? () => eo.step(1) : alt && is('Minus', '-') ? () => eo.step(-1) : null; // word wrap, editor font size
   if (act) { e.preventDefault(); e.stopPropagation(); act(); }
 }, true);
 
@@ -209,60 +218,68 @@ const LANG_NAME = { python: 'Python', json: 'JSON', markdown: 'Markdown', yaml: 
 const kind = (n) => (n.dir ? 'dir' : ({ yml: 'yaml', txt: 'txt' }[ext(n.name)] || ext(n.name)));
 const fileIcon = (n) => ic(n.dir ? 'folder' : { py: 'code', js: 'code', html: 'code', css: 'code', sh: 'code', md: 'text', txt: 'text', json: 'text', yaml: 'text', yml: 'text' }[ext(n.name)] || 'file', 'ft-' + kind(n));
 
-function drawTabs() {
-  $('#tabs').replaceChildren(...[...tabs.values()].map((t) => {
-    const name = t.path.split('/').pop();
-    return h('div', { className: 'tab' + (t.path === active ? ' on' : '') + (t.dirty ? ' dirty' : ''), title: t.path + (t.dirty ? ' (unsaved)' : ''), role: 'tab', tabIndex: t.path === active ? 0 : -1, ariaSelected: t.path === active,
-      onclick: () => activate(t.path), oncontextmenu: (e) => { e.preventDefault(); tabMenu(t, e.clientX, e.clientY); }, onauxclick: (e) => { if (e.button === 1) closeTab(t.path); },
-      onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(t.path); } else if (e.key === 'Delete') closeTab(t.path); } },
-    fileIcon({ name }), h('span', { className: 'nm', textContent: name }),
-    h('button', { className: 'x', title: 'Close', ariaLabel: 'Close ' + name, tabIndex: -1, onclick: (e) => { e.stopPropagation(); closeTab(t.path); } }, h('i', { className: 'dot' }), ic('x')));
-  }));
-}
-const tabMenu = (t, x, y) => menu(x, y, [['x', 'Close', '', () => closeTab(t.path)], ['x', 'Close others', '', async () => { for (const p of [...tabs.keys()]) if (p !== t.path) await closeTab(p); }], ['copy', 'Copy path', '', () => navigator.clipboard.writeText(t.path).then(() => toast('Path copied', 'ok'), () => toast('Copy failed'))]]);
+let xch = null, wsId = ''; // external-change watcher (extchange.js); workspace id from /api/health keys the saved tabs
+const T = initTabs({ tabs, editor, $, h, ic, ask, toast, keys, icon: (name) => fileIcon({ name }), ws: () => wsId, active: () => active, activate: (p) => activate(p), save: (t) => save(t), run: () => runCurrent(),
+  rename: (p) => renameFile(p), reveal: (p) => revealInTree(p), open: (p) => openFile(p), exists: (p) => !!find(p), ensure: (p) => ensure(p), onDraw: () => xch?.bar() });
+const closeTab = (path, force) => T.close(path, { discard: force });
 function activate(path) {
-  if (active && tabs.has(active)) tabs.get(active).view = editor.saveViewState();
+  if (active && tabs.has(active)) tabs.get(active).view = editor.saveViewState(); // per-file view state (cursor, selection, scroll, folding); the model keeps its undo stack
   active = path;
   const t = tabs.get(path);
   editor.setModel(t ? t.model : null);
   if (t?.view) editor.restoreViewState(t.view);
   $('#empty').hidden = !!t; $('#crumb').textContent = t ? 'workspace  ›  ' + path.replaceAll('/', '  ›  ') : '';
   $('#st-lang').textContent = t ? LANG_NAME[t.model.getLanguageId()] : ''; if (!t) $('#st-pos').textContent = '';
-  if (t) { setSel(path, false); for (let d = dirname(path); d; d = dirname(d)) expanded.add(d); editor.focus(); }
-  drawTabs(); renderTree();
-  $('#tabs .on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  if (t) { setSel(path, false); for (let d = dirname(path); d; d = dirname(d)) expanded.add(d); editor.focus(); T.touch(path); }
+  T.draw(); renderTree();
 }
-$('#tabs').onwheel = (e) => { if (e.deltaY && !e.deltaX) { e.currentTarget.scrollLeft += e.deltaY; e.preventDefault(); } };
-const openFile = guard(async (path) => {
-  if (!tabs.has(path)) {
-    const { content } = await api('/api/file?path=' + encodeURIComponent(path));
-    const model = monaco.editor.createModel(content, langOf(path));
-    model.setEOL(monaco.editor.EndOfLineSequence.LF); // workspace files are LF
-    const tab = { path, model, savedVer: model.getAlternativeVersionId(), dirty: false, view: null };
-    model.onDidChangeContent(() => { const d = model.getAlternativeVersionId() !== tab.savedVer; if (d !== tab.dirty) { tab.dirty = d; drawTabs(); } });
-    tabs.set(path, tab);
-  }
-  activate(path);
+const track = (tab) => tab.model.onDidChangeContent(() => { // dirty dot; the first edit keeps a preview tab
+  if (tab.reloading) return; const d = tab.model.getAlternativeVersionId() !== tab.savedVer;
+  if (d && tab.preview) tab.preview = false; if (d !== tab.dirty) { tab.dirty = d; T.draw(); }
 });
-async function closeTab(path, force) {
-  const t = tabs.get(path); if (!t) return;
-  if (t.dirty && !force && !(await ask({ title: 'Discard unsaved changes?', msg: `${path} has changes that were not saved.`, ok: 'Discard', danger: true }))) return;
-  const keys = [...tabs.keys()], i = keys.indexOf(path);
-  tabs.delete(path);
-  if (active === path) activate(keys[i + 1] || keys[i - 1] || null); else drawTabs();
-  t.model.dispose();
+async function ensure(path) { // fetch + Monaco model for a file; the caller makes it a tab
+  const f = await api('/api/file?path=' + encodeURIComponent(path)), model = monaco.editor.createModel(f.content, langOf(path));
+  model.setEOL(monaco.editor.EndOfLineSequence.LF); // workspace files are LF
+  const tab = { path, model, savedVer: model.getAlternativeVersionId(), dirty: false, view: null, preview: false, pinned: false, disk: { mtime: f.mtime, size: f.size }, abs: f.abs };
+  track(tab); return tab;
 }
-let lang = null, cells = null; // language tools (lang.js) and session cells (cells.js), created in the boot section
+// open: explorer single click = preview tab (replaced by the next preview); Enter / double click / quick open / edit = kept
+const openFile = guard(async (path, o = {}) => {
+  let t = tabs.get(path), old = null;
+  if (!t) { t = await ensure(path); if (tabs.has(path)) { t.model.dispose(); t = tabs.get(path); } else old = T.place(t, o.preview); } else if (!o.preview) T.keep(path);
+  activate(path); old?.model.dispose();
+});
+function newUntitled() { // Untitled-N.py: a real model, lint/format work; Save asks for a path (saveAs)
+  let n = 1; while (tabs.has(`Untitled-${n}.py`) || find(`Untitled-${n}.py`)) n++;
+  const model = monaco.editor.createModel('', 'python'), tab = { path: `Untitled-${n}.py`, model, savedVer: 0, dirty: false, view: null, preview: false, pinned: false, disk: null, untitled: true };
+  model.setEOL(monaco.editor.EndOfLineSequence.LF); tab.savedVer = model.getAlternativeVersionId(); track(tab); T.place(tab, false); activate(tab.path);
+}
+$('#tab-new').onclick = newUntitled;
+const revealInTree = (p, focus = true) => { for (let d = dirname(p); d; d = dirname(d)) expanded.add(d); setSel(p, false); renderTree(); if (focus) $('#tree').focus(); };
+const renameFile = (p) => { const n = find(p); if (n) { revealInTree(p, false); rename(n); } };
+let lang = null, cells = null, eo = null; // language tools (lang.js) and session cells (cells.js), created in the boot section
 async function save(t) { // throws on failure
   if (!t || !t.dirty) return;
+  if (t.untitled) return saveAs(t);
+  if (t.conflict && !(await ask({ title: 'Overwrite changed file?', msg: `${t.path} was changed on disk after you opened it. Saving replaces the disk version with yours.`, ok: 'Overwrite', danger: true }))) return;
   await lang?.beforeSave(t.model); // format on save (toggle, default off)
-  const ver = t.model.getAlternativeVersionId();
-  await api('/api/file', 'PUT', { path: t.path, content: t.model.getValue() });
-  t.savedVer = ver; t.dirty = t.model.getAlternativeVersionId() !== ver; drawTabs();
-  lang?.lintNow(t.model);
+  const ver = t.model.getAlternativeVersionId(); t.saving = true; // saving: the disk watcher must not report our own write
+  try {
+    const r = await api('/api/file', 'PUT', { path: t.path, content: t.model.getValue() });
+    t.savedVer = ver; t.dirty = t.model.getAlternativeVersionId() !== ver; Object.assign(t, { disk: { mtime: r.mtime, size: r.size }, abs: r.abs, deleted: false, conflict: null });
+  } finally { t.saving = false; }
+  T.draw(); lang?.lintNow(t.model);
+}
+async function saveAs(t) {
+  const v = await ask({ title: 'Save file as', msg: 'Path inside the workspace (folders are created).', value: join(parentDir(), 'untitled.py'), ok: 'Save' }); if (!v) return;
+  let path = v.replaceAll('\\', '/').replace(/^\/+/, ''); if (!/\.[^/]+$/.test(path.split('/').pop())) path += '.py';
+  try { await api('/api/file?stat=1&path=' + encodeURIComponent(path)); return toast(`${path} already exists`); } catch (e) { if (e.status !== 404) throw e; } // 404 = free name
+  const ver = t.model.getAlternativeVersionId(), r = await api('/api/file', 'PUT', { path, content: t.model.getValue() });
+  retarget(t.path, path); Object.assign(t, { untitled: false, savedVer: ver, dirty: t.model.getAlternativeVersionId() !== ver, disk: { mtime: r.mtime, size: r.size }, abs: r.abs });
+  await loadTree(); setSel(path, false); T.draw(); lang?.lintNow(t.model);
 }
 const saveActive = guard(async () => { const t = tabs.get(active); await save(t); if (t) toast('Saved ' + t.path.split('/').pop(), 'ok'); });
-const saveAll = async () => { for (const t of tabs.values()) await save(t); };
+const saveAll = async () => { for (const t of [...tabs.values()]) if (!t.untitled || t.path === active) await save(t); }; // other untitled buffers are not prompted
 addEventListener('beforeunload', (e) => { if ([...tabs.values()].some((t) => t.dirty)) e.preventDefault(); });
 
 // ---- explorer: tree with keyboard nav (single tab stop, aria-activedescendant) and context menu ----
@@ -306,8 +323,9 @@ function draw(list, el, d, parent) {
     row.style.setProperty('--d', d);
     row.onclick = (e) => {
       if (e.ctrlKey || e.metaKey || e.shiftKey) { pick(n, e.shiftKey ? 'range' : 'add'); renderTree(); return; }
-      setSel(n.path, n.dir); if (n.dir) toggle(n); else { renderTree(); openFile(n.path); }
+      setSel(n.path, n.dir); if (n.dir) toggle(n); else { renderTree(); openFile(n.path, { preview: true }); }
     };
+    if (!n.dir) row.ondblclick = () => T.keep(n.path); // double click keeps the preview tab
     row.oncontextmenu = (e) => { e.preventDefault(); e.stopPropagation(); if (picked.has(n.path)) sel = { path: n.path, dir: n.dir }; else setSel(n.path, n.dir); renderTree(); nodeMenu(n, e.clientX, e.clientY); };
     flat.push(n); el.append(row);
     if (open) draw(n.children, el, d + 1, n.path);
@@ -333,7 +351,7 @@ function retarget(src, dst) {
   const old = [...tabs.values()]; tabs.clear();
   for (const t of old) { if (under(t.path, src)) { t.path = dst + t.path.slice(src.length); monaco.editor.setModelLanguage(t.model, langOf(t.path)); } tabs.set(t.path, t); }
   if (active && under(active, src)) active = dst + active.slice(src.length);
-  const t = tabs.get(active); drawTabs();
+  const t = tabs.get(active); T.retarget(src, dst); T.draw();
   if (t) { $('#crumb').textContent = 'workspace  ›  ' + active.replaceAll('/', '  ›  '); $('#st-lang').textContent = LANG_NAME[t.model.getLanguageId()]; }
   for (const p of [...expanded]) if (under(p, src)) { expanded.delete(p); expanded.add(dst + p.slice(src.length)); } // folder keeps its open/closed state
   if (clip) clip.paths = clip.paths.map((p) => (under(p, src) ? dst + p.slice(src.length) : p));
@@ -514,7 +532,7 @@ function onMsg(m) {
   if (cells?.handle(m)) return;
   if (m.type === 'started') {
     if (off.has('bottom')) { showPane(btabs[0]); togglePanel('bottom', false); } // a run always reveals its console
-    started = true; viewRun = m.run; results.runStarted(m.run, m.path); t0 = performance.now(); resetTerm(); $('#con-empty').hidden = true; out(`\x1b[2m$ python ${m.path}\x1b[0m\r\n`);
+    started = true; viewRun = m.run; lastRun = { path: m.path }; results.runStarted(m.run, m.path); t0 = performance.now(); resetTerm(); $('#con-empty').hidden = true; out(`\x1b[2m$ python ${m.path}\x1b[0m\r\n`);
     timer = setInterval(() => ui('running', `Running ${((performance.now() - t0) / 1000).toFixed(1)}s`), 100); ui('running', 'Running 0.0s');
   } else if (m.type === 'result') {
     if (!m.run || m.run === viewRun) results.add(m.item); // session items of a run the viewer is not showing are in the store (run history)
@@ -523,7 +541,7 @@ function onMsg(m) {
   } else if (m.type === 'output') {
     out(m.stream === 'stderr' ? `\x1b[91m${m.data}\x1b[0m` : m.data);
   } else if (m.type === 'exit') {
-    clearInterval(timer); $('#con-empty').hidden = true;
+    clearInterval(timer); $('#con-empty').hidden = true; lastRun = { ...lastRun, code: m.code, stopped: m.stopped };
     const word = m.stopped ? 'Stopped' : m.code === 0 ? 'Finished' : `Failed (exit ${m.code})`;
     out(`\r\n\x1b[2m[${m.stopped ? 'stopped' : 'exit ' + m.code} after ${m.seconds}s]\x1b[0m\r\n`);
     ui(m.stopped ? 'stopped' : m.code === 0 ? 'ok' : 'fail', `${word} in ${m.seconds}s`); results.runEnded();
@@ -538,6 +556,7 @@ const runCurrent = guard(async () => {
   if (ws.readyState !== WebSocket.OPEN) { toast('Not connected to the Qubit server'); return; }
   ui('running', 'Starting...'); started = false;
   try { await saveAll(); } catch (e) { ui('idle'); throw e; }
+  if (t.untitled) { ui('idle'); return; } // Save As was cancelled
   lang?.lintNow(t.model); // refresh Problems for this run (never blocks it)
   ws.send(JSON.stringify({ type: 'run', path: t.path }));
 });
@@ -553,14 +572,16 @@ cells = initCells({ monaco, editor, $, menu, toast, send: (m) => ws?.readyState 
       if (running && !cellOn) return; // a fresh Run owns the pill
       if (off.has('bottom')) { showPane(btabs[0]); togglePanel('bottom', false); }
       if (viewRun !== sessRun) { viewRun = sessRun; results.runStarted(sessRun, active); }
-      cellOn = true; $('#con-empty').hidden = true; out('\x1b[2m[cell]\x1b[0m\r\n'); clearInterval(timer); t0 = performance.now();
+      cellOn = true; lastRun = { path: active }; $('#con-empty').hidden = true; out('\x1b[2m[cell]\x1b[0m\r\n'); clearInterval(timer); t0 = performance.now();
       timer = setInterval(() => ui('running', `Cell ${((performance.now() - t0) / 1000).toFixed(1)}s`), 100); ui('running', 'Cell 0.0s');
     } else if (cellOn) {
-      clearInterval(timer); cellOn = false;
+      clearInterval(timer); cellOn = false; lastRun = { ...lastRun, code: state === 'ok' ? 0 : state === 'error' ? 1 : undefined };
       if (state === 'ok' || state === 'error') { ui(state === 'ok' ? 'ok' : 'fail', `Cell ${state === 'ok' ? 'done' : 'failed'} in ${m.seconds ?? '?'}s`); results.runEnded(); } else ui('idle');
     }
   } });
+initPanelMenus({ bindContext, h, ic, C, toast, $, term, problems: lang.problems, clear: () => $('#clear').click(), lastRun: () => lastRun, auto: { get: () => autoScroll, set: (v) => { autoScroll = v; lsSet('qubit.con.autoscroll', v); } } });
+eo = initEditorOptions({ monaco, editor, $, toast, keys, pathOf: (m) => [...tabs.values()].find((t) => t.model === m)?.path, runFile: runCurrent });
 $('#st-py').textContent = 'Python …';
-api('/api/health').then((j) => { $('#st-py').textContent = 'Python ' + j.python; }).catch(() => { $('#st-py').textContent = ''; });
-loadTree();
+const health = api('/api/health').then((j) => { $('#st-py').textContent = 'Python ' + j.python; wsId = j.ws || 'default'; }).catch(() => { $('#st-py').textContent = ''; wsId = 'default'; });
+Promise.all([loadTree(), health]).then(() => T.restore()).catch(() => {}); // reload: reopen saved tabs + view state (workspace-keyed)
 connect();
