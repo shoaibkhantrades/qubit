@@ -12,9 +12,10 @@ from pydantic import BaseModel
 
 import itertools, json
 
-from . import FRONTEND, ROOT, RUNS, VENDOR, WORKSPACE, __version__, lang, results, term
+from . import FRONTEND, PROJECTS, ROOT, RUNS, VENDOR, WORKSPACE, __version__, lang, results, term
 from .session import Session
 from .paths import PathError, safe_path
+from .projects import ProjectError, ProjectManager
 from .results import ResultError, RunStore
 from .runner import Runner, kill_children_on_exit
 
@@ -48,6 +49,15 @@ class SummaryBody(BaseModel):  # structured: group_by columns + [{col, fn}] aggr
 
 class PathBody(BaseModel):
     path: str
+
+
+class ProjectCreateBody(BaseModel):  # also used by PATCH /api/projects/{id} (rename)
+    name: str
+
+
+class ProjectStateBody(BaseModel):  # which projects are open as tabs + which one is active (persisted in desktop_state.json)
+    open: list[str] = []
+    active: str | None = None
 
 
 class LangBody(BaseModel):  # editor language tools (Phase 7a): code of the open file + 1-based cursor position
@@ -84,9 +94,15 @@ def reveal(p: Path) -> None:
     subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, frontend: Path = FRONTEND, runs: Path = RUNS) -> FastAPI:
+def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, frontend: Path = FRONTEND, runs: Path = RUNS,
+               projects_dir: Path | None = None) -> FastAPI:
     workspace = workspace.resolve()
     workspace.mkdir(parents=True, exist_ok=True)
+    if projects_dir is None:  # the real workspace -> ROOT/projects; any other workspace (unit tests in tmp_path) stays isolated beside it
+        projects_dir = PROJECTS if workspace == WORKSPACE.resolve() else workspace.parent / "projects"
+    state_file = runs.parent / "desktop_state.json"
+    pm = ProjectManager(projects_dir, legacy_workspace=workspace, state_file=state_file)
+    pm.ensure_default()  # first start: projects/default (seeded once from the legacy workspace/, which is never deleted)
     vendor.mkdir(parents=True, exist_ok=True)
     store = RunStore(runs)
     runner = Runner(workspace, runs=store)
@@ -113,6 +129,7 @@ def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, fr
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.runner, app.state.session, terms = runner, session, set()
+    app.state.projects = pm
     app.add_middleware(GZipMiddleware, minimum_size=1024)
 
     @app.middleware("http")
@@ -250,6 +267,33 @@ def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, fr
             reveal(p)
         except OSError:
             raise HTTPException(500, "cannot open the file manager")
+        return {"ok": True}
+
+    def PM(fn, *a):  # project errors -> HTTP status carried by the error (400/404/409)
+        try:
+            return fn(*a)
+        except ProjectError as e:
+            raise HTTPException(e.status, str(e))
+
+    @app.get("/api/projects")
+    def list_projects():
+        return {"projects": PM(pm.list), "state": PM(pm.get_state)}
+
+    @app.post("/api/projects", status_code=201)
+    def create_project(b: ProjectCreateBody):
+        return PM(pm.create, b.name)
+
+    @app.post("/api/projects/state")
+    def save_project_state(b: ProjectStateBody):
+        return {"ok": True, "state": PM(pm.save_state, b.open, b.active)}
+
+    @app.patch("/api/projects/{project_id}")
+    def rename_project(project_id: str, b: ProjectCreateBody):
+        return PM(pm.rename, project_id, b.name)
+
+    @app.delete("/api/projects/{project_id}")
+    def delete_project(project_id: str):
+        PM(pm.delete, project_id)
         return {"ok": True}
 
     @app.post("/api/lang/{kind}")  # lint | format | complete | hover | signature | definition; token/Host/Origin by the guard, 1 MB code cap, workspace path guard

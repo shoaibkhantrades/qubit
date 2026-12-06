@@ -19,6 +19,7 @@ def _version() -> str:
 
 __version__ = _version()
 WORKSPACE, FRONTEND, CONFIG = ROOT / "workspace", ROOT / "frontend", ROOT / "config"
+PROJECTS = ROOT / "projects"  # one sub-folder per project (Step 1.2); each is a self-contained workspace
 VENDOR = ROOT / ".qubit" / "vendor"
 RUNS = ROOT / ".qubit" / "runs"
 DATA = Path(os.environ.get("QUBIT_DATA") or ROOT / "data")  # Parquet data root (gitignored; outside workspace/ and never touched by the file API)
