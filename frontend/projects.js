@@ -15,8 +15,9 @@ export function setActive(pid) {
 const uis = new Map();
 export const hasUi = (pid) => uis.has(pid);
 // Step 1.4c-3: term {xterm, fit, socket, container, st, ro} (created lazily on the first Terminal-tab visit; app.js owns it)
+// Step 1.4c-4: out {runs, sel (selected run id), tab, scroll, running + runId (the live run), stale (changed while in the background), sig (run-list signature)} = the Output panel (results.js)
 // Step 1.4c-2: consoleBuffer (rendered entries, app.js caps it) / conLines, run {state,text,started,t0,timer,last} (status bar + Run/Stop), conn (status-bar socket chip), ws (this project's /ws socket) + wsTry / wsT (reconnect backoff) / wasDown
-export function getUi(pid) { if (!uis.has(pid)) uis.set(pid, { tabs: [], active: null, expanded: new Set(), views: new Map(), models: new Map(), restored: false, consoleBuffer: [], conLines: 0, run: { state: 'idle', text: 'Idle', started: false, t0: 0, timer: 0, last: {} }, conn: { s: 'idle', text: 'Connecting' }, ws: null, wsTry: 0, wsT: 0, wasDown: false, term: null }); return uis.get(pid); }
+export function getUi(pid) { if (!uis.has(pid)) uis.set(pid, { tabs: [], active: null, expanded: new Set(), views: new Map(), models: new Map(), restored: false, consoleBuffer: [], conLines: 0, run: { state: 'idle', text: 'Idle', started: false, t0: 0, timer: 0, last: {} }, conn: { s: 'idle', text: 'Connecting' }, out: { runs: [], sel: null, tab: null, scroll: 0, running: false, runId: null, stale: false, sig: null }, ws: null, wsTry: 0, wsT: 0, wasDown: false, term: null }); return uis.get(pid); }
 export const mkey = (pid, path) => `${pid}::${path}`;
 export function trackModel(tab) { // register tab.model under `${tab.pid}::${tab.path}`; call again after the path changed
   const u = getUi(tab.pid);
@@ -26,7 +27,7 @@ export function trackModel(tab) { // register tab.model under `${tab.pid}::${tab
 }
 export function disposeProjectUi(pid, forget = false) { // project tab closed / project deleted: dispose its models (unsaved edits are gone) and drop ui[pid]; forget also removes the saved tab list
   const u = uis.get(pid); uis.delete(pid);
-  if (u) { clearTimeout(u.wsT); clearInterval(u.run.timer); const w = u.ws; u.ws = null; try { w?.close(); } catch { /* already closed */ }
+  if (u) { u.out = null; clearTimeout(u.wsT); clearInterval(u.run.timer); const w = u.ws; u.ws = null; try { w?.close(); } catch { /* already closed */ }
     const t = u.term; u.term = null;
     if (t) { const o = t.socket; t.socket = null; t.st = 'dead'; if (o) { o.onopen = o.onmessage = o.onclose = null; try { o.close(); } catch { /* already closed */ } } try { t.ro?.disconnect(); t.xterm.dispose(); } catch { /* already disposed */ } t.container.remove(); } } // u.ws = null first: the socket's onclose must not reconnect
   for (const m of [...(u?.models.values() || [])]) { try { m.dispose(); } catch { /* already disposed */ } }
@@ -322,6 +323,16 @@ function renderMenu(confirmId = '', err = '') {
 
 const isRun = (x) => !!x && (x.status === 'running' || x.state === 'running' || x.running === true);
 const anyRunning = (j) => Array.isArray(j) ? j.some(isRun) : Array.isArray(j?.runs) ? j.runs.some(isRun) : isRun(j);
+function trackRuns(id, j) { // Step 1.4c-4: keep ui[id].out (running flag, live run id) fresh for background projects; tell results.js when a project's run list changed
+  const list = Array.isArray(j) ? j : Array.isArray(j?.runs) ? j.runs : null;
+  if (!list || !hasUi(id)) return;
+  const o = getUi(id).out, live = list.find(isRun), sig = list.map((m) => `${m?.id}:${isRun(m) ? 1 : 0}`).join(','), prev = o.sig;
+  o.running = !!live; o.sig = sig;
+  if (live) o.runId = live.id; else if (list[0]) o.runId = list[0].id; // not running: the newest run (just finished) is what the project shows when switched back to
+  if (prev == null || prev === sig) return; // first poll only learns the baseline
+  if (id !== state.active) o.stale = true;
+  window.dispatchEvent(new CustomEvent('qubit:runs', { detail: { id } }));
+}
 async function pollRuns() { // one GET per OPEN project (explicit project override), every POLL_MS, paused while the window is hidden
   if (document.hidden || polling || runsMissing || !open.length) return;
   polling = true;
@@ -331,6 +342,7 @@ async function pollRuns() { // one GET per OPEN project (explicit project overri
       try {
         const r = await api(RUNS_URL, {}, id), j = await r.json().catch(() => null);
         if (r.status === 405 || (r.status === 404 && (j == null || j.detail === 'Not Found'))) return 'missing';
+        if (r.ok) trackRuns(id, j);
         return r.ok && anyRunning(j);
       } catch { return false; }
     }));

@@ -4,6 +4,7 @@ import { resolve, MAP } from '/static/tokens.js';
 import { echartsRenderer } from '/static/echarts.js';
 import { d3Renderer } from '/static/d3charts.js';
 import { chartDialog, toItem } from '/static/chartdlg.js';
+import { api, getActive, getUi, hasUi } from '/static/projects.js';
 const h = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
 const OPS = { contains: 'contains', '=': '=', '!=': '!=', '>': '>', '>=': '>=', '<': '<', '<=': '<=', between: 'between', isnull: 'is null' };
 const TONE = { gain: 'var(--gain)', loss: 'var(--loss)', accent: 'var(--accent)', amber: 'var(--amber)', violet: 'var(--violet)' };
@@ -36,12 +37,14 @@ export function mount(container, deps) {
   const rv = h('div', { className: 'rv' }), tabbar = h('div', { className: 'rtabs', role: 'tablist', hidden: true, ariaLabel: 'Output tabs' }), stack = h('div', { className: 'rstack' });
   rv.append(tabbar, stack);
   let cards = [], tab = null, cols = 1, viewRun = null, liveRun = null, runPath = '', drag = null;
+  let viewPid = getActive(), sw = 0, rScroll = null; // viewPid: the project whose runs the panel shows; sw: switch token (bumped on every project switch, stale responses are dropped)
+  const stale = (pid, my) => pid !== viewPid || my !== sw;
   const live = h('div', { className: 'sr', ariaLive: 'polite', role: 'status' }); rv.append(live); const links = new Map();
-  const GET = (path, signal, method) => fetch(path, { method, signal, headers: { 'X-Qubit-Token': token } }).then((r) => { if (!r.ok) return r.json().catch(() => ({})).then((j) => { throw new Error(j.detail || j.error || r.statusText); }); return r; });
-  const J = (path, signal) => GET(path, signal).then((r) => r.json());
+  const GET = (path, signal, method, pid = viewPid) => api(path, { method, signal, headers: { 'X-Qubit-Token': token } }, pid).then((r) => { if (!r.ok) return r.json().catch(() => ({})).then((j) => { throw new Error(j.detail || j.error || r.statusText); }); return r; });
+  const J = (path, signal, pid) => GET(path, signal, undefined, pid).then((r) => r.json());
   const save = (blob, name) => { const a = h('a', { href: URL.createObjectURL(blob), download: name }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1e4); };
   let localN = 0; // local-only cards (table -> chart, summary): never script items, not saved with the run
-  const POSTJ = (path, body) => fetch(path, { method: 'POST', headers: { 'X-Qubit-Token': token, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json().catch(() => ({})).then((j) => { if (!r.ok) throw new Error(typeof j.detail === 'string' ? j.detail : j.error || 'Request failed'); return j; }));
+  const POSTJ = (path, body, pid = viewPid) => api(path, { method: 'POST', headers: { 'X-Qubit-Token': token, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, pid).then((r) => r.json().catch(() => ({})).then((j) => { if (!r.ok) throw new Error(typeof j.detail === 'string' ? j.detail : j.error || 'Request failed'); return j; }));
   const copyText = (t) => navigator.clipboard.writeText(t).then(() => toast('Copied', 'ok'), () => toast('Clipboard blocked by the browser'));
 
   // ---- plot ----
@@ -365,6 +368,7 @@ export function mount(container, deps) {
     const last = fresh; if (last?.it.opts?.error) tab = tabOf(last.it);
     render(); if (last) { last.el.scrollIntoView({ block: 'nearest', behavior: 'auto' }); live.textContent = `${last.it.opts?.error ? 'Error: ' : 'New result: '}${last.label || last.it.kind}`; }
     if (q.size) qraf = requestAnimationFrame(flush);
+    else if (rScroll != null) { const y = rScroll; rScroll = null; scrollEl().scrollTop = y; }
   }
   function add(it) {
     if (it.kind === 'clear') return clear();
@@ -375,35 +379,40 @@ export function mount(container, deps) {
   if (deps.colsBtn) deps.colsBtn.onclick = () => setCols(cols === 1 ? 2 : 1);
   setCols(1);
 
-  // ---- run history, restore, delete, export ----
-  async function refreshRuns() {
+  // ---- run history, restore, delete, export. Every call names its project (pid) and switch token (my): an answer that arrives after another switch is dropped ----
+  const scrollEl = () => (stack.scrollHeight > stack.clientHeight + 1 ? stack : container);
+  async function refreshRuns(pid = viewPid, my = sw) {
     const sel = deps.runsel; if (!sel) return [];
     try {
-      const runs = await J('/api/runs'); sel.hidden = !runs.length; sel.replaceChildren(...runs.map((m) => h('option', { value: m.id, textContent: `#${m.id} ${m.path.split('/').pop()} ${(m.started || '').slice(11, 16)}${m.code ? ' (failed)' : ''}` }))); if (viewRun) sel.value = viewRun; return runs;
+      const runs = await J('/api/runs', undefined, pid); if (hasUi(pid)) getUi(pid).out.runs = runs; if (stale(pid, my)) return runs;
+      sel.hidden = !runs.length; sel.replaceChildren(...runs.map((m) => h('option', { value: m.id, textContent: `#${m.id} ${m.path.split('/').pop()} ${(m.started || '').slice(11, 16)}${m.code ? ' (failed)' : ''}` }))); if (viewRun) sel.value = viewRun; return runs;
     } catch { return []; /* history is optional */ }
   }
-  async function load(id) {
-    const r = await J(`/api/run/${id}/items`); viewRun = id; runPath = r.meta.path || ''; clear(); r.items.forEach(add); if (deps.runsel) deps.runsel.value = id;
+  async function load(id, pid = viewPid, my = sw) {
+    const r = await J(`/api/run/${id}/items`, undefined, pid); if (stale(pid, my)) return false;
+    viewRun = id; runPath = r.meta.path || ''; clear(); r.items.forEach(add); if (deps.runsel) deps.runsel.value = id; if (hasUi(pid)) getUi(pid).out.sel = id; return true;
   }
-  async function restore() { // page reload / WebSocket reconnect: the newest run is rebuilt from the run store over REST
-    const runs = await refreshRuns(); if (runs.length) await load(runs[0].id); else if (!viewRun) clear();
+  async function restore(pid = viewPid) { // page reload / WebSocket reconnect: the newest run is rebuilt from the run store over REST (a background project is rebuilt when it is switched to)
+    const my = sw; if (pid !== viewPid) return;
+    const runs = await refreshRuns(pid, my); if (stale(pid, my)) return; if (runs.length) await load(runs[0].id, pid, my); else if (!viewRun) clear();
   }
-  const DEL = (path) => GET(path, undefined, 'DELETE').then((r) => r.json());
-  async function afterDelete() { const runs = await refreshRuns(); if (!runs.some((m) => m.id === viewRun)) { viewRun = null; runs.length ? await load(runs[0].id) : clear(); } }
+  const DEL = (path, pid = viewPid) => GET(path, undefined, 'DELETE', pid).then((r) => r.json());
+  async function afterDelete(pid = viewPid, my = sw) { const runs = await refreshRuns(pid, my); if (stale(pid, my)) return; if (!runs.some((m) => String(m.id) === String(viewRun))) { viewRun = null; runs.length ? await load(runs[0].id, pid, my) : clear(); } }
   const confirm = (o) => (deps.ask ? deps.ask(o) : Promise.resolve(true));
-  async function delRun() { if (!viewRun || !(await confirm({ title: 'Delete run', msg: `Delete run #${viewRun} and its results?`, ok: 'Delete', danger: true }))) return; try { await DEL(`/api/run/${viewRun}`); await afterDelete(); } catch (e) { toast(e.message); } }
-  async function clearRuns() { if (!(await confirm({ title: 'Clear history', msg: 'Delete all runs (a running one is kept)?', ok: 'Clear', danger: true }))) return; try { await DEL('/api/runs'); await afterDelete(); } catch (e) { toast(e.message); } }
+  async function delRun() { const pid = viewPid, my = sw, id = viewRun; if (!id || !(await confirm({ title: 'Delete run', msg: `Delete run #${id} and its results?`, ok: 'Delete', danger: true }))) return; try { await DEL(`/api/run/${id}`, pid); await afterDelete(pid, my); } catch (e) { toast(e.message); } }
+  async function clearRuns() { const pid = viewPid, my = sw; if (!(await confirm({ title: 'Clear history', msg: 'Delete all runs (a running one is kept)?', ok: 'Clear', danger: true }))) return; try { await DEL('/api/runs', pid); await afterDelete(pid, my); } catch (e) { toast(e.message); } }
   async function exportReport() { // one standalone .html: data inlined as JSON (no network), Plotly inlined, light print palette (--chl-*)
+    const pid = viewPid, run = viewRun, Jp = (p) => J(p, undefined, pid), Gp = (p) => GET(p, undefined, undefined, pid); // the run's own project, even if another project becomes active while the report is built
     try {
       const pal = palette('chl'), tpl = template('chl', false), data = [];
-      for (const c of cards) {
+      for (const c of [...cards]) {
         const it = c.it, e = { kind: it.kind, title: c.label, tab: tabOf(it) };
         if (it.kind === 'text') e.text = it.text; else if (it.kind === 'metrics') e.metrics = it.metrics;
-        else if (it.kind === 'plot') { const f = figure(it.spec || await J(`${c.base}/item/${it.n}/data`), 'chl'); e.fig = { data: f.data, layout: { ...f.layout, autosize: true, template: tpl } }; }
-        else if (it.kind === 'table') { const r = await J(`${c.base}/item/${it.n}/rows?offset=0&limit=2000&sort=${encodeURIComponent(JSON.stringify(parseSort(it.opts?.sort, it.columns)))}&filter=[]&q=`); Object.assign(e, { cols: it.columns, rows: r.rows, total: it.rows, formats: it.opts?.formats || {} }); }
+        else if (it.kind === 'plot') { const f = figure(it.spec || await Jp(`${c.base}/item/${it.n}/data`), 'chl'); e.fig = { data: f.data, layout: { ...f.layout, autosize: true, template: tpl } }; }
+        else if (it.kind === 'table') { const r = await Jp(`${c.base}/item/${it.n}/rows?offset=0&limit=2000&sort=${encodeURIComponent(JSON.stringify(parseSort(it.opts?.sort, it.columns)))}&filter=[]&q=`); Object.assign(e, { cols: it.columns, rows: r.rows, total: it.rows, formats: it.opts?.formats || {} }); }
         else if (it.kind === 'echarts' || it.kind === 'd3') { try { e.img = await c.api.png('chl', 1280, 720, 2); } catch (x) { e.text = 'Chart not exported: ' + x.message; } } // static light-palette image: force layouts are not reproducible
-        else if (it.kind === 'html') e.html = await (await GET(`${c.base}/item/${it.n}/data`)).text();
-        else if (it.kind === 'image') e.img = await new Promise((ok) => { const fr = new FileReader(); fr.onload = () => ok(fr.result); GET(`${c.base}/item/${it.n}/data`).then((r) => r.blob()).then((b) => fr.readAsDataURL(b)); });
+        else if (it.kind === 'html') e.html = await (await Gp(`${c.base}/item/${it.n}/data`)).text();
+        else if (it.kind === 'image') e.img = await new Promise((ok) => { const fr = new FileReader(); fr.onload = () => ok(fr.result); Gp(`${c.base}/item/${it.n}/data`).then((r) => r.blob()).then((b) => fr.readAsDataURL(b)); });
         data.push(e);
       }
       let lib = ''; if (window.Plotly && data.some((d) => d.fig)) { const pr = await fetch('/vendor/plotly.js-dist-min/plotly.min.js'); if (!pr.ok) throw new Error('Plotly not found (run: uv run qubit assets)'); const t = new Uint8Array(await pr.arrayBuffer()); for (let i = 0; i < t.length; i += 0x8000) lib += String.fromCharCode(...t.subarray(i, i + 0x8000)); lib = btoa(lib); }
@@ -421,18 +430,43 @@ if(d.fig){const p=$('div',{className:'p'});s.append(p);d.el=p}
 main.append(s);return s});
 function show(){secs.forEach((s,i)=>{s.hidden=D[i].tab!==cur});nav.replaceChildren(...(tabs.length>1?tabs.map(t=>{const b=$('button',{textContent:t});b.setAttribute('aria-pressed',String(t===cur));b.onclick=()=>{cur=t;show()};return b}):[]));D.forEach((d,i)=>{if(d.fig&&!secs[i].hidden&&window.Plotly){Plotly.react(d.el,d.fig.data,d.fig.layout,{displaylogo:false,responsive:true})}})}show();`;
       const css = `:root{--bg:${pal.bg};--text:${pal.text};--line:${pal.grid};--acc:${pal.way[0]}}body{margin:0;padding:24px;background:var(--bg);color:var(--text);font:14px/1.5 ${C('ui')}}h1{font:700 20px ${C('head')}}h2{margin:0;padding:8px 12px;font:700 14px ${C('head')};border-bottom:1px solid var(--line)}.c{margin:0 0 16px;border:1px solid var(--line);border-radius:6px;overflow:hidden}.c[hidden]{display:none}pre{margin:0;padding:12px;font:12px ${C('mono')};white-space:pre-wrap}.g{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr))}.m{padding:10px 12px;border-right:1px solid var(--line)}.m small{display:block;text-transform:uppercase;font-size:11px}.m b{font:500 20px ${C('mono')}}.w{overflow:auto;max-height:560px}table{border-collapse:collapse;font:12px ${C('mono')}}th,td{padding:2px 10px;border-bottom:1px solid var(--line);white-space:nowrap}th{position:sticky;top:0;background:var(--bg);text-align:left}.n{text-align:right}.p{height:420px}iframe{width:100%;height:320px;border:0}img{max-width:100%}nav button{margin:0 6px 12px 0;padding:4px 12px;border:1px solid var(--line);border-radius:4px;background:none;color:var(--text);cursor:pointer}nav button[aria-pressed=true]{border-color:var(--acc);color:var(--acc)}`;
-      const meta = (await J(`/api/run/${viewRun}/items`)).meta, ttl = `Qubit run #${viewRun}: ${meta.path || ''}`;
+      const meta = (await Jp(`/api/run/${run}/items`)).meta, ttl = `Qubit run #${run}: ${meta.path || ''}`;
       const doc = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title></title><style>${css}</style></head><body><h1 id="t"></h1><nav id="n"></nav><main id="m"></main><script type="application/json" id="d">${esc(data)}</script><script type="text/plain" id="l">${lib}</script><script>document.title=document.getElementById('t').textContent=${esc(ttl)};${js}</script></body></html>`;
-      save(new Blob([doc], { type: 'text/html' }), `qubit-run${viewRun}.html`); toast('Report saved', 'ok');
+      save(new Blob([doc], { type: 'text/html' }), `qubit-run${run}.html`); toast('Report saved', 'ok');
     } catch (err) { toast('Export failed: ' + err.message); }
   }
   if (deps.moreBtn) deps.moreBtn.onclick = () => { const r = deps.moreBtn.getBoundingClientRect(); menu(r.right - 190, r.bottom + 2, [['download', 'Export run as HTML report', '', exportReport], null, ['trash', 'Delete this run', '', delRun], ['trash', 'Clear run history', '', clearRuns]]); };
-  if (deps.runsel) deps.runsel.onchange = () => load(deps.runsel.value).catch((e) => toast(e.message));
+  if (deps.runsel) deps.runsel.onchange = () => { const pid = viewPid, my = sw; load(deps.runsel.value, pid, my).catch((e) => { if (!stale(pid, my)) toast(e.message); }); };
+  // ---- project switch (Step 1.4c-4): park A's output state in ui[A].out, purge A's charts, rebuild B from B's own run store ----
+  async function switchTo(B) {
+    B = typeof B === 'string' ? B : ''; const A = viewPid; if (B === A) return;
+    const my = ++sw;
+    if (hasUi(A) && viewRun != null) { const o = getUi(A).out; o.sel = viewRun; o.tab = tab; o.scroll = scrollEl().scrollTop; } // A's selected run + tab + scroll (a disposed project is not parked)
+    rScroll = null; clear(); links.clear(); viewRun = liveRun = null; runPath = ''; viewPid = B; // clear(): Plotly.purge / chart.dispose of every card, queue dropped, empty state back; nothing of A can flash
+    if (deps.runsel) { deps.runsel.hidden = true; deps.runsel.replaceChildren(); }
+    const o = getUi(B).out; liveRun = o.running ? o.runId : null;
+    const runs = await refreshRuns(B, my); if (my !== sw) return;
+    const has = (id) => id != null && runs.some((m) => String(m.id) === String(id)), pick = (id) => runs.find((m) => String(m.id) === String(id)).id, fresh = o.stale;
+    const want = fresh && has(o.runId) ? pick(o.runId) : has(o.sel) ? pick(o.sel) : runs[0]?.id; // a run that started / finished in the background wins, else B's saved run, else the latest
+    o.stale = false; if (want == null) { if (deps.runsel) deps.runsel.hidden = true; return; } // no runs: the "Nothing to plot yet" empty state is already showing
+    try { if (await load(want, B, my)) { tab = o.tab; rScroll = fresh ? null : o.scroll; } } catch (e) { if (my === sw) toast(e.message); }
+  }
+  const onProject = (e) => { switchTo(e.detail?.id); };
+  const onRuns = (e) => { if (e.detail?.id === viewPid) refreshRuns(viewPid, sw); }; // projects.js saw this project's run list change: refresh the selector (a background project is rebuilt when switched to)
+  addEventListener('qubit:project', onProject); addEventListener('qubit:runs', onRuns);
+  const park = (pid) => (pid === viewPid ? getUi(pid).out : hasUi(pid) ? getUi(pid).out : null); // ui[pid].out of the active project, or of a background one (null once it was disposed)
   return {
-    add: (it) => { if (viewRun === liveRun) add(it); }, clear: () => { if (viewRun === liveRun) clear(); },
-    runStarted(id, path) { liveRun = viewRun = id; runPath = path || ''; clear(); refreshRuns().then(() => { if (deps.runsel) deps.runsel.value = id; }); },
-    follow: async (id, path) => { liveRun = id; await load(id); await refreshRuns(); }, // pop-out opened mid-run: load what exists, then keep receiving live items
-    runEnded: refreshRuns, theme: () => cards.forEach((c) => c.api.theme?.()), refreshRuns, restore,
-    destroy() { cards.forEach((c) => c.api.destroy?.()); rv.remove(); },
+    // every method takes the project the event belongs to (its /ws socket's pid); omitted = the active project. A background project only updates ui[pid].out, never the DOM
+    add: (it, pid = viewPid) => { if (pid !== viewPid) { const o = park(pid); if (o) o.stale = true; return; } if (viewRun === liveRun) add(it); },
+    clear: (pid = viewPid) => { if (pid !== viewPid) { const o = park(pid); if (o) o.stale = true; return; } if (viewRun === liveRun) clear(); },
+    runStarted(id, path, pid = viewPid) {
+      const o = park(pid); if (o) { o.running = true; o.runId = id; o.sel = id; }
+      if (pid !== viewPid) { if (o) o.stale = true; return; }
+      liveRun = viewRun = id; runPath = path || ''; clear(); const my = sw; refreshRuns(pid, my).then(() => { if (!stale(pid, my) && deps.runsel) deps.runsel.value = id; });
+    },
+    follow: async (id, path, pid = viewPid) => { if (pid !== viewPid) return; const my = sw; liveRun = id; await load(id, pid, my); await refreshRuns(pid, my); }, // pop-out opened mid-run: load what exists, then keep receiving live items
+    runEnded(pid = viewPid) { const o = park(pid); if (o) o.running = false; if (pid !== viewPid) { if (o) o.stale = true; return; } return refreshRuns(pid, sw); },
+    theme: () => cards.forEach((c) => c.api.theme?.()), refreshRuns: (pid = viewPid) => refreshRuns(pid, sw), restore,
+    destroy() { removeEventListener('qubit:project', onProject); removeEventListener('qubit:runs', onRuns); cards.forEach((c) => c.api.destroy?.()); rv.remove(); },
   };
 }
