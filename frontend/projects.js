@@ -185,6 +185,7 @@ function dragMove(e) {
   const t = drag.t, w = t.offsetWidth, pin = pinned.has(drag.id);
   let want = Math.max(r.left, Math.min(r.right - w, drag.left0 + e.clientX - drag.x0));
   t.style.transform = '';
+  const before = new Map(tabsOnly().map((x) => [x, x.getBoundingClientRect().left])); // FLIP: neighbours slide to their new slot (CSS transform transition, 150ms)
   const grp = tabsOnly().filter((x) => pinned.has(x.dataset.id) === pin), lo = grp[0].getBoundingClientRect().left, hi = grp[grp.length - 1].getBoundingClientRect().right; // a tab stays inside its own group: pinned | unpinned
   want = Math.max(lo, Math.min(hi - w, want));
   for (let n = tabsOnly().length; n-- > 0;) { // swap with a neighbour of the same group once the dragged centre passes its centre
@@ -192,6 +193,11 @@ function dragMove(e) {
     if (p?.classList.contains('pb-tab') && pinned.has(p.dataset.id) === pin && c < midOf(p)) strip.insertBefore(t, p);
     else if (nx?.classList.contains('pb-tab') && !nx.classList.contains('new') && pinned.has(nx.dataset.id) === pin && c > midOf(nx)) nx.after(t);
     else break;
+  }
+  for (const x of tabsOnly()) {
+    if (x === t) continue;
+    const dx = before.get(x) - x.getBoundingClientRect().left;
+    if (Math.abs(dx) > 0.5) { x.style.transition = 'none'; x.style.transform = `translateX(${dx}px)`; x.getBoundingClientRect(); x.style.transition = ''; x.style.transform = ''; }
   }
   t.style.transform = `translateX(${want - t.getBoundingClientRect().left}px)`;
 }

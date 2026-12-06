@@ -25,14 +25,18 @@
   --head:"Space Grotesk",Montserrat,system-ui,sans-serif;
   --ui:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
   --mono:"JetBrains Mono",ui-monospace,"Cascadia Code",Menlo,Consolas,"DejaVu Sans Mono",monospace;
-  --r1:3px;--r2:6px;--top-h:38px;--status-h:24px;--rail:32px;--explorer-w:240px;--results-w:380px;--bottom-h:260px;--pb-h:0px;color-scheme:dark}
+  --r1:3px;--r2:6px;--r3:8px;--r4:10px;--top-h:40px;--status-h:24px;--rail:32px;--explorer-w:240px;--results-w:380px;--bottom-h:260px;--pb-h:0px;
+  --pc-red:#FF3B4E;--pc-orange:#FF8A3D;--pc-yellow:#F2C94C;--pc-green:#16C784;--pc-teal:#2BC4B4;--pc-blue:#3B82F6;--pc-purple:#9B7DFF;--pc-pink:#F472B6;
+  --tab-on:#1B2540;--tab-sh:0 1px 2px #0007,0 4px 10px #00000059;--lift-sh:0 8px 22px #0000008c;--pop-bg:#182238d9;--pop-sh:0 10px 30px #0000008c,0 1px 2px #0006;color-scheme:dark}
 :root[data-theme=light]{
   --panel:#F5F7FB;--bg:#FFFFFF;--ink:#F5F7FB;--raised:#FFFFFF;--hover:#EAEEF7;--line:#D9E0EE;--line2:#A9B4CA;
   --text:#0A0F1C;--dim:#4A5670;--accent:#0077A8;--accent-fg:#FFFFFF;--amber:#9A6200;--violet:#6A3DF0;--gain:#087F57;--loss:#D6202F;--sel:#0077A81c;
   --shadow:0 12px 32px #0a0f1c2e;--scrim:#0a0f1c66;--monaco-base:vs;
   --syn-kw:#6A3DF0;--syn-str:#9A6200;--syn-num:#0077A8;--syn-com:#4A5670;--syn-dec:#6A3DF0;--syn-key:#0077A8;
   --a0:#0A0F1C;--a1:#D6202F;--a2:#087F57;--a3:#9A6200;--a4:#2563EB;--a5:#6A3DF0;--a6:#0077A8;--a7:#4A5670;
-  --a8:#4A5670;--a9:#E02F45;--a10:#0B9A68;--a11:#D98200;--a12:#3B82F6;--a13:#7C4DFF;--a14:#0092CC;--a15:#0A0F1C;color-scheme:light}
+  --a8:#4A5670;--a9:#E02F45;--a10:#0B9A68;--a11:#D98200;--a12:#3B82F6;--a13:#7C4DFF;--a14:#0092CC;--a15:#0A0F1C;
+  --pc-red:#D6202F;--pc-orange:#D9650B;--pc-yellow:#B58900;--pc-green:#087F57;--pc-teal:#0E8A86;--pc-blue:#2563EB;--pc-purple:#6A3DF0;--pc-pink:#D6428A;
+  --tab-on:#FFFFFF;--tab-sh:0 1px 2px #0a0f1c1f,0 3px 8px #0a0f1c1a;--lift-sh:0 8px 20px #0a0f1c33;--pop-bg:#ffffffe6;--pop-sh:0 10px 28px #0a0f1c2e,0 1px 2px #0a0f1c1f;color-scheme:light}
 *{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:var(--line2) transparent}
 [hidden]{display:none!important}
 html,body{height:100%;margin:0;background:var(--bg);color:var(--text);font:13px/1.45 var(--ui);overflow:auto;-webkit-font-smoothing:antialiased}
@@ -64,7 +68,7 @@ kbd{font:11px/1 var(--mono);padding:2px 5px;border:1px solid var(--line2);border
 #top{--tb:color-mix(in srgb,var(--panel) 93%,var(--text));position:relative;display:flex;align-items:center;padding:0;overflow:hidden;background:var(--tb);box-shadow:inset 0 -1px 0 var(--line);user-select:none;-webkit-user-select:none}
 #top::after{content:"";position:absolute;left:-120px;bottom:0;width:120px;height:2px;background:linear-gradient(90deg,var(--g1),var(--g2));opacity:0}
 #app[data-s=running] #top::after{opacity:1;animation:sweep 1.5s linear infinite}
-.brand{display:flex;align-items:center;align-self:stretch;flex:none;padding:0 16px 0 14px;line-height:1;font:700 16px var(--head);letter-spacing:-.01em}#top .brand{font-size:15px}.brand *{pointer-events:none}
+.brand{display:block;align-self:stretch;flex:none;padding:0 16px 0 14px;font:700 16px/var(--top-h) var(--head);letter-spacing:-.01em;white-space:nowrap} /* block, NOT flex: a flex container turns .wm::after (the underscore) into a vertically centred flex item = a dash */#top .brand{font-size:15px}.brand *{pointer-events:none}
 .wm{font:700 18px var(--head);letter-spacing:-.02em;white-space:nowrap}.wm b{font-weight:700;background:linear-gradient(135deg,var(--g1),var(--g2));-webkit-background-clip:text;background-clip:text;color:transparent}
 .wm::after{content:"";display:inline-block;width:.42em;height:.09em;margin-left:.1em;background:var(--accent);vertical-align:baseline}.wm.big{font-size:38px}
 #crumb{margin-left:12px;color:var(--dim);font:12px var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -221,6 +225,115 @@ dialog input:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 1px var
 .tchips{display:flex;flex-wrap:wrap;gap:4px;max-height:96px;overflow:auto}.tchip{display:flex;align-items:center;gap:4px;padding:2px 6px;font:11px var(--mono);border:1px solid var(--line2);border-radius:var(--r1)}.tchip:has(input:checked){border-color:var(--accent);color:var(--accent)}
 .tagg{display:grid;grid-template-columns:84px 1fr 26px;gap:4px}
 .spark{display:flex;align-items:flex-end;gap:1px;height:28px}.spark i{flex:1;min-height:1px;background:var(--accent);opacity:.8}
+/* ---- Title bar + project tabs (Step 1.4f). Placed BEFORE the "chart dialog" / "Phase 7b" markers: the static tests forbid raw colours after them, so this block only uses var(--...) tokens and color-mix() ---- */
+.tb-drag{align-self:stretch;min-width:80px}
+.tb-tools{display:flex;align-items:center;gap:8px;flex:none;padding:0 6px}.tb-tools .lay,.tb-tools .pill{margin:0}
+#top .rin{user-select:text;-webkit-user-select:text}
+/* one icon-button look for + / All Projects / chevrons: round, 16px 1.5px-stroke currentColor icons, hover ring */
+#pb-add,.pb-all,.pb-nav{display:inline-grid;place-items:center;flex:none;color:var(--dim);border-radius:999px;transition:background .15s,color .15s,box-shadow .15s}
+#pb-add:hover,.pb-all:hover,.pb-all[aria-expanded=true],.pb-nav:hover{background:color-mix(in srgb,var(--text) 8%,transparent);color:var(--text);box-shadow:0 0 0 1px var(--line2)}
+#pb-add:focus-visible,.pb-all:focus-visible,.pb-nav:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+#pb-add svg,.pb-all svg,.pb-nav svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+#pb-add{width:26px;height:26px;margin:0 4px}
+.pb-all{grid-auto-flow:column;gap:6px;height:26px;margin:0 6px;padding:0 10px 0 8px;font-size:12px;white-space:nowrap;border-radius:999px}
+@media (max-width:1060px){.pb-all .lbl{display:none}.pb-all{padding:0 5px}}
+#pb-wrap{position:relative;display:flex;align-items:center;align-self:stretch;flex:0 1 auto;min-width:0}
+#pb-tabs{display:flex;align-items:center;gap:6px;flex:0 1 auto;min-width:0;height:100%;padding:0 4px;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;scroll-padding-inline:34px}
+#pb-tabs::-webkit-scrollbar{display:none}
+/* overflow: fade masks on the scrolling side(s) + chevrons only while scrollable (projects.js hides them otherwise) */
+#pb-wrap:has(#pb-l:not([hidden])) #pb-tabs{-webkit-mask-image:linear-gradient(90deg,transparent 0,#000 30px);mask-image:linear-gradient(90deg,transparent 0,#000 30px)}
+#pb-wrap:has(#pb-r:not([hidden])) #pb-tabs{-webkit-mask-image:linear-gradient(270deg,transparent 0,#000 30px);mask-image:linear-gradient(270deg,transparent 0,#000 30px)}
+#pb-wrap:has(#pb-l:not([hidden])):has(#pb-r:not([hidden])) #pb-tabs{-webkit-mask-image:linear-gradient(90deg,transparent 0,#000 30px,#000 calc(100% - 30px),transparent 100%);mask-image:linear-gradient(90deg,transparent 0,#000 30px,#000 calc(100% - 30px),transparent 100%)}
+.pb-nav{position:absolute;top:50%;z-index:3;width:22px;height:22px;margin-top:-11px;background:var(--tb)}
+.pb-nav[hidden]{display:none}.pb-nav svg{width:14px;height:14px}
+#pb-l{left:2px}#pb-r{right:2px}
+/* tab segments: radius 8, no borders; active = raised surface + soft shadow + short accent bar with a faint glow */
+.pb-tab{position:relative;display:flex;align-items:center;gap:7px;flex:0 1 190px;min-width:92px;max-width:190px;height:28px;padding:0 6px 0 10px;border:0;border-radius:8px;color:var(--dim);cursor:default;white-space:nowrap;font-size:12px;transition:background .15s,color .15s,box-shadow .15s,transform .15s}
+.pb-tab:not(.on):hover{background:color-mix(in srgb,var(--text) 7%,transparent);color:var(--text)}
+.pb-tab.on{background:var(--tab-on);color:var(--text);box-shadow:var(--tab-sh)}
+.pb-tab.on[data-pc]{background:color-mix(in srgb,var(--pc) 7%,var(--tab-on))}
+.pb-tab.on::after{content:"";position:absolute;left:30%;right:30%;bottom:-1px;height:2px;border-radius:2px;background:var(--accent);box-shadow:0 0 8px color-mix(in srgb,var(--accent) 55%,transparent)}
+.pb-tab:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.pb-tab .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+/* colour label = ring before the name (a ring so it never reads as the running dot) */
+.pb-tab[data-pc] .nm::before{content:"";display:inline-block;width:8px;height:8px;margin-right:7px;border-radius:50%;box-shadow:inset 0 0 0 2px var(--pc);vertical-align:0}
+/* running: the dot becomes a small pulsing accent ring */
+.pb-tab .dot{display:none;flex:none;width:10px;height:10px;border-radius:50%;box-shadow:inset 0 0 0 2px var(--accent)}
+.pb-tab[data-run] .dot{display:block;animation:tabpulse 1.3s ease-in-out infinite}
+@keyframes tabpulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.35;transform:scale(.72)}}
+/* close: round 16px, fades in on hover/active, red-tinted hover */
+.pb-tab .x{display:grid;place-items:center;flex:none;width:16px;height:16px;border-radius:50%;font-size:13px;line-height:1;color:var(--dim);opacity:0;pointer-events:none;transition:opacity .15s,background .15s,color .15s}
+.pb-tab.on .x,.pb-tab:hover .x,.pb-tab:focus-within .x{opacity:1;pointer-events:auto}
+.pb-tab .x:hover{background:color-mix(in srgb,var(--loss) 18%,transparent);color:var(--loss)}
+.pb-tab.solo .x{display:none}.pb-tab.solo{padding-right:10px}
+.pb-tab.new{flex:0 0 auto;min-width:0;max-width:none;padding-right:6px;background:var(--tab-on);box-shadow:var(--tab-sh)}.pb-tab .rin{flex:none;width:150px}
+/* pinned: icon-only compact pill */
+.pinic{display:inline-grid;place-items:center;flex:none;color:var(--accent)}.pinic svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.pb-tab .pin{display:none}
+.pb-tab.pinned{flex:0 0 auto;min-width:0;width:32px;padding:0;justify-content:center;gap:0;border-radius:999px}
+.pb-tab.pinned .pin{display:inline-grid;width:16px;height:16px;color:var(--pc,var(--accent))}.pb-tab.pinned .nm,.pb-tab.pinned .x{display:none}
+.pb-tab.pinned .dot{position:absolute;right:4px;bottom:4px;width:7px;height:7px}
+.pb-tab.pinned.ren{flex:0 1 190px;min-width:150px;width:auto;padding:0 8px;justify-content:flex-start;border-radius:8px}.pb-tab.pinned.ren .pin{display:none}
+.pb-tab.cyc{background:color-mix(in srgb,var(--accent) 12%,transparent);color:var(--text);box-shadow:inset 0 0 0 1px var(--accent)}
+/* drag reorder: the dragged tab lifts; the others slide (they re-order in the DOM, the transform transition smooths it) */
+#pb-tabs.dragging,#pb-tabs.dragging .pb-tab{cursor:grabbing}
+#pb-tabs.dragging .pb-tab:not(.drag){transition:transform .15s,background .15s,color .15s}
+.pb-tab.drag{z-index:2;transition:none;background:var(--tab-on);color:var(--text);box-shadow:var(--lift-sh);scale:1.03}
+/* window controls: 46px wide, thin icons, close hover red */
+.wc{display:flex;align-self:stretch;flex:none}.wc[hidden]{display:none}
+.wc button{display:grid;place-items:center;width:46px;height:100%;color:var(--dim);transition:background .15s,color .15s}
+.wc button:hover{background:color-mix(in srgb,var(--text) 8%,transparent);color:var(--text)}.wc button.close:hover{background:var(--loss);color:var(--accent-fg)}
+.wc button:focus-visible{outline-offset:-2px}
+.wc svg{width:10px;height:10px;fill:none;stroke:currentColor;stroke-width:1}
+.wc #wc-max .ic-res{display:none}.wc[data-max] #wc-max .ic-max{display:none}.wc[data-max] #wc-max .ic-res{display:block}
+/* unified floating surface: context menu (.cm), project menu, hover card, switcher + Open Project dialogs. radius 10, 1px border, soft shadow, blurred translucent bg, 120ms fade+scale-in */
+.cm,#pb-menu,#pb-hv,dialog.ovl,dialog.pj,#pb-err{background:var(--raised);border:1px solid var(--line2);border-radius:var(--r4);box-shadow:var(--pop-sh)}
+@supports (backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px)){.cm,#pb-menu,#pb-hv,dialog.ovl,dialog.pj{background:var(--pop-bg);-webkit-backdrop-filter:blur(14px) saturate(1.2);backdrop-filter:blur(14px) saturate(1.2)}}
+dialog.ovl[open],dialog.pj[open]{animation:popin .12s ease-out}
+@keyframes popin{from{opacity:0;transform:scale(.97)}}
+#pb-menu{position:absolute;top:calc(var(--top-h) - 2px);right:6px;z-index:31;width:320px;max-height:min(60vh,420px);overflow:auto;padding:4px;animation:popin .12s ease-out;transform-origin:top right}
+.pb-row{display:flex;align-items:center;gap:4px;border-radius:var(--r3);transition:background .12s}.pb-row:hover{background:var(--hover)}.pb-row.on .nm{color:var(--accent)}
+.pb-open{display:flex;align-items:center;gap:8px;flex:1;min-width:0;height:28px;padding:0 8px;text-align:left}.pb-open .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pb-tag{flex:none;font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:var(--dim)}
+.pb-del,.pb-yes,.pb-no{flex:none;height:22px;padding:0 8px;border-radius:var(--r3);font-size:11px;color:var(--dim)}
+.pb-del:hover:not(:disabled){background:color-mix(in srgb,var(--loss) 14%,transparent);color:var(--loss)}.pb-del:disabled{opacity:.4;cursor:default}
+.pb-row.ask{flex-wrap:wrap;padding:4px 8px;background:var(--sel)}.pb-q{flex:1 1 100%;min-width:0;overflow-wrap:anywhere}
+.pb-yes{background:var(--loss);color:var(--accent-fg)}.pb-no{border:1px solid var(--line2);color:var(--text)}.pb-rowerr{flex:1 1 100%;color:var(--loss);font-size:12px}
+.pb-empty{padding:8px;color:var(--dim)}
+#pb-err{position:absolute;top:calc(var(--top-h) + 2px);left:0;z-index:31;max-width:320px;padding:4px 8px;border-color:var(--loss);border-radius:var(--r3);color:var(--loss);font-size:12px}
+.pb-act{display:block;width:100%;height:28px;padding:0 8px;border-radius:var(--r3);text-align:left}.pb-act:hover,.pb-act:focus-visible{background:var(--hover);outline:0}
+.pb-act:disabled{opacity:.45;cursor:default}.pb-act:disabled:hover{background:none}
+.pb-sep{height:1px;margin:4px 2px;border:0;background:var(--line2)}
+.cm-sub{margin-left:8px;color:var(--dim)}.cm .cdot{margin-left:8px}.pb-sub{min-width:0}
+/* colour label tokens (--pc-* live in :root) */
+.cdot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--pc)}.cdot.none{background:transparent}
+.pb-sw{display:grid;grid-template-columns:repeat(4,22px);gap:6px;padding:6px 8px}
+.sw{width:22px;height:22px;border-radius:50%;background:var(--pc);border:2px solid transparent;box-shadow:inset 0 0 0 1px var(--line2);transition:transform .12s}
+.sw[aria-checked=true]{border-color:var(--text)}.sw:hover,.sw:focus-visible{outline:2px solid var(--accent);outline-offset:1px;transform:scale(1.08)}
+#pb-hv{position:fixed;z-index:35;max-width:300px;padding:8px 10px;font-size:12px;pointer-events:none;animation:popin .12s ease-out}
+.hv-n{margin-bottom:4px;font-weight:500;overflow-wrap:anywhere}
+.hv-d{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;margin:0;font:11px var(--mono);font-variant-numeric:tabular-nums}.hv-d dt{color:var(--dim)}.hv-d dd{margin:0;text-align:right}
+.ovl-i.ps{align-items:center}.ovl-i.ps .nm{flex:1;min-width:0}.ovl-i .dot.rn{color:var(--accent);animation:pulse 1.2s ease-in-out infinite}
+/* Open Project dialog + import status */
+.wl-box{margin-top:20px}.wl-acts{display:flex;justify-content:center;gap:8px}
+.imp{display:grid;gap:6px;margin-top:10px;text-align:left}.imp:empty{display:none}
+.imp-row{display:flex;gap:6px}.imp-in{flex:1;min-width:0;height:30px;padding:0 10px;font:12px var(--mono);color:var(--text);background:var(--ink);border:1px solid var(--line2);border-radius:var(--r1)}
+.imp-in:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.imp-msg{font-size:12px;color:var(--dim);overflow-wrap:anywhere}.imp-msg.bad{color:var(--loss)}
+.imp-msg.spin::before{content:"";display:inline-block;width:10px;height:10px;margin-right:6px;vertical-align:-1px;border:2px solid var(--line2);border-top-color:var(--accent);border-radius:50%;animation:spin .7s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+dialog.pj{width:min(620px,94vw);max-height:78vh;margin:10vh auto auto;padding:14px;color:var(--text)}dialog.pj::backdrop{background:var(--scrim)}
+dialog.pj[open]{display:grid;grid-template-rows:auto auto auto minmax(0,1fr);gap:10px}
+.pj-h{display:flex;align-items:center;justify-content:space-between;gap:8px}.pj-h h2{margin:0;font:700 16px var(--head)}.pj-imp{height:26px;padding:0 10px;font-size:12px}
+dialog.pj input.pj-q{margin:0;width:100%;height:32px;padding:0 10px;font:13px var(--ui);color:var(--text);background:var(--ink);border:1px solid var(--line2);border-radius:var(--r1)}
+dialog.pj input.pj-q:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.pj-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;align-content:start;overflow:auto;padding:2px}
+.pj-card{display:grid;gap:2px;min-width:0;padding:9px 12px;text-align:left;background:var(--bg);border:1px solid var(--line);border-radius:var(--r3);transition:background .12s,border-color .12s}
+.pj-card:hover{background:var(--hover)}.pj-card[aria-selected=true]{border-color:var(--accent);box-shadow:inset 2px 0 var(--accent)}
+.pj-top{display:flex;align-items:center;gap:8px;min-width:0}.pj-top .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
+.pj-tag{flex:none;padding:0 6px;border:1px solid var(--accent);border-radius:var(--r1);font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:var(--accent)}
+.pj-meta{font:11px var(--mono);color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pj-none{grid-column:1/-1;padding:16px;text-align:center;color:var(--dim)}
+
 /* chart dialog (chartdlg.js): native modal <dialog>, tokens only */
 .cdlg{width:min(980px,94vw);height:min(680px,90vh);border:1px solid var(--line2);border-radius:var(--r2);background:var(--raised);font:12px var(--ui)}.cdlg[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto}.cdlg::backdrop{background:var(--scrim)}
 .cd-h{display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--line)}.cd-h b{flex:1;font:700 16px var(--head)}.cd-x{margin:0;padding:10px 14px;border-top:1px solid var(--line)}
@@ -245,9 +358,9 @@ dialog input:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 1px var
 #st-sess[data-s=busy]{color:var(--accent)}#st-sess[data-s=idle]{color:var(--text)}#st-sess[hidden]{display:none}
 
 /* Q2: shared context menu (ctxmenu.js), tab system (tabs.js), quick open / switcher (quickopen.js), external-change bar (extchange.js); tokens only */
-.cm{position:fixed;z-index:60;min-width:200px;max-width:min(420px,92vw);max-height:calc(100vh - 8px);overflow:auto;padding:4px;background:var(--raised);border:1px solid var(--line2);border-radius:var(--r2);box-shadow:var(--shadow);animation:pop .1s ease-out;font:12px var(--ui);color:var(--text)}
+.cm{position:fixed;z-index:60;min-width:200px;max-width:min(420px,92vw);max-height:calc(100vh - 8px);overflow:auto;padding:4px;animation:popin .12s ease-out;font:12px var(--ui);color:var(--text)}
 .cm:focus{outline:0}.cm hr{height:1px;margin:4px 2px;border:0;background:var(--line2)}.cm-h{padding:6px 8px 2px;font:700 11px var(--ui);letter-spacing:.06em;text-transform:uppercase;color:var(--dim)}
-.cm-i{display:flex;align-items:center;gap:8px;width:100%;min-height:28px;padding:0 8px;border-radius:var(--r1);text-align:left;color:inherit}.cm-i:hover,.cm-i:focus-visible{background:var(--hover);outline:0}
+.cm-i{display:flex;align-items:center;gap:8px;width:100%;min-height:28px;padding:0 8px;border-radius:var(--r3);text-align:left;color:inherit}.cm-i:hover,.cm-i:focus-visible{background:var(--hover);outline:0}
 .cm-i.bad{color:var(--loss)}.cm-i[aria-disabled=true]{color:var(--dim);opacity:.55;cursor:default}.cm-c{display:inline-grid;place-items:center;width:16px;flex:none}.cm-i[role=menuitemcheckbox][aria-checked=false] .cm-c .ic{visibility:hidden}
 .cm-l{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.cm kbd{margin-left:16px;border:0;background:none;padding:0}
 .tabnav{display:flex;flex:none;align-items:center;gap:2px;padding:0 4px}.tabnav .ib[hidden]{display:none}
@@ -266,97 +379,3 @@ dialog.diff{width:min(1100px,96vw);height:min(640px,88vh);margin:auto;padding:0}
 .rot270{transform:rotate(270deg)}.findbar{position:absolute;top:6px;right:18px;z-index:3;display:flex;align-items:center;gap:2px;padding:3px 4px 3px 6px;background:var(--raised);border:1px solid var(--line2);border-radius:var(--r2);box-shadow:var(--shadow)}
 .findbar[hidden]{display:none}.findbar input{width:170px;height:22px;padding:0 6px;font:12px var(--mono);color:var(--text);background:var(--ink);border:1px solid var(--line2);border-radius:var(--r1)}.findbar input:focus{outline:0;border-color:var(--accent)}
 .fcount{min-width:44px;padding:0 6px;font:11px var(--mono);color:var(--dim);text-align:center}
-
-/* project tab bar (Step 1.4b): same look as the editor tabs, one row above the workbench */
-/* ---- Title bar (Step 1.4b2): wordmark | project tabs | + | drag spacer | All Projects | tools | window controls. Drag only via .pywebview-drag-region (wordmark + spacer) ---- */
-.tb-drag{align-self:stretch;min-width:80px}
-.tb-tools{display:flex;align-items:center;gap:8px;flex:none;padding:0 6px}.tb-tools .lay,.tb-tools .pill{margin:0}
-#top .rin{user-select:text;-webkit-user-select:text}
-#pb-wrap{position:relative;display:flex;align-items:flex-end;align-self:stretch;flex:0 1 auto;min-width:0}
-#pb-tabs{display:flex;align-items:flex-end;gap:2px;flex:0 1 auto;min-width:0;height:32px;padding-right:2px;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;scroll-padding-inline:30px}
-#pb-tabs::-webkit-scrollbar{display:none}
-#pb-add{flex:none;margin:0 4px;font-size:16px;line-height:1;align-self:center}
-.pb-nav{position:absolute;bottom:0;z-index:3;display:grid;place-items:center;width:26px;height:32px;color:var(--text)}
-.pb-nav[hidden]{display:none}.pb-nav svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}.pb-nav:hover{color:var(--accent)}
-#pb-l{left:0;justify-content:start;padding-left:3px;background:linear-gradient(90deg,var(--tb) 55%,transparent)}
-#pb-r{right:0;justify-content:end;padding-right:3px;background:linear-gradient(270deg,var(--tb) 55%,transparent)}
-/* tabs: slim pills with an accent line. Width flexes 200px -> 96px, then the strip scrolls. The active tab shares the workbench colour (--panel) so it joins the row below */
-.pb-tab{position:relative;display:flex;align-items:center;gap:6px;flex:0 1 200px;min-width:96px;max-width:200px;height:28px;padding:0 4px 0 10px;border-radius:6px 6px 0 0;color:var(--dim);cursor:default;white-space:nowrap;font-size:12px;transition:background .12s,color .12s}
-.pb-tab:not(.on):hover{background:color-mix(in srgb,var(--hover) 75%,transparent);color:var(--text)}
-.pb-tab.on{height:32px;background:var(--panel);color:var(--text)}
-.pb-tab.on::before{content:"";position:absolute;left:0;right:0;top:0;height:2px;background:var(--accent)}
-.pb-tab:focus-visible{outline-offset:-2px}
-.pb-tab .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
-.pb-tab .dot{display:none;flex:none;color:var(--accent)}.pb-tab[data-run] .dot{display:block;animation:pulse 1.2s ease-in-out infinite}
-.pb-tab .x{display:grid;place-items:center;flex:none;width:18px;height:18px;border-radius:var(--r1);font-size:15px;line-height:1;color:var(--dim);visibility:hidden}
-.pb-tab .x:hover{background:var(--hover);color:var(--text)}
-.pb-tab.on .x,.pb-tab:hover .x,.pb-tab:focus-within .x{visibility:visible}.pb-tab.solo .x{display:none}.pb-tab.solo{padding-right:10px}
-.pb-tab.new{flex:0 0 auto;min-width:0;max-width:none;padding-right:6px;background:var(--panel)}.pb-tab .rin{flex:none;width:150px}
-#pb-tabs.dragging,#pb-tabs.dragging .pb-tab{cursor:grabbing}
-.pb-tab.drag{z-index:2;transition:none;background:var(--panel);color:var(--text);box-shadow:var(--shadow)}
-.pb-all{display:inline-flex;align-items:center;gap:6px;flex:none;height:24px;margin:0 6px;padding:0 8px;border-radius:var(--r1);color:var(--dim);font-size:12px;white-space:nowrap}
-.pb-all svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.3;stroke-linecap:round}
-.pb-all:hover,.pb-all[aria-expanded=true]{background:var(--hover);color:var(--text)}
-@media (max-width:1060px){.pb-all .lbl{display:none}.pb-all{padding:0 6px}}
-/* window controls (frameless window only; shown by projects.js when window.pywebview exists) */
-.wc{display:flex;align-self:stretch;flex:none}.wc[hidden]{display:none}
-.wc button{display:grid;place-items:center;width:46px;height:100%;color:var(--dim)}
-.wc button:hover{background:var(--hover);color:var(--text)}.wc button.close:hover{background:var(--loss);color:var(--accent-fg)}
-.wc button:focus-visible{outline-offset:-2px}
-.wc svg{width:10px;height:10px;fill:none;stroke:currentColor;stroke-width:1}
-.wc #wc-max .ic-res{display:none}.wc[data-max] #wc-max .ic-max{display:none}.wc[data-max] #wc-max .ic-res{display:block}
-/* popups hang from the title row (siblings of #top inside #app, so #top can keep clipping the run sweep) */
-#pb-menu{position:absolute;top:var(--top-h);right:6px;z-index:31;width:320px;max-height:min(60vh,420px);overflow:auto;padding:4px;background:var(--raised);border:1px solid var(--line2);border-radius:var(--r2);box-shadow:var(--shadow);animation:pop .1s ease-out}
-.pb-row{display:flex;align-items:center;gap:4px;border-radius:var(--r1)}.pb-row:hover{background:var(--hover)}.pb-row.on .nm{color:var(--accent)}
-.pb-open{display:flex;align-items:center;gap:8px;flex:1;min-width:0;height:28px;padding:0 8px;text-align:left}.pb-open .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.pb-tag{flex:none;font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:var(--dim)}
-.pb-del,.pb-yes,.pb-no{flex:none;height:22px;padding:0 8px;border-radius:var(--r1);font-size:11px;color:var(--dim)}
-.pb-del:hover:not(:disabled){background:var(--hover);color:var(--loss)}.pb-del:disabled{opacity:.4;cursor:default}
-.pb-row.ask{flex-wrap:wrap;padding:4px 8px;background:var(--sel)}.pb-q{flex:1 1 100%;min-width:0;overflow-wrap:anywhere}
-.pb-yes{background:var(--loss);color:var(--accent-fg)}.pb-no{border:1px solid var(--line2);color:var(--text)}.pb-rowerr{flex:1 1 100%;color:var(--loss);font-size:12px}
-.pb-empty{padding:8px;color:var(--dim)}
-#pb-err{position:absolute;top:calc(var(--top-h) + 2px);left:0;z-index:31;max-width:320px;padding:4px 8px;border:1px solid var(--loss);border-radius:var(--r1);background:var(--raised);color:var(--loss);font-size:12px;box-shadow:var(--shadow)}
-
-/* Step 1.4d-2: welcome buttons, Open Project modal, import status (tokens only) */
-.wl-box{margin-top:20px}.wl-acts{display:flex;justify-content:center;gap:8px}
-.imp{display:grid;gap:6px;margin-top:10px;text-align:left}.imp:empty{display:none}
-.imp-row{display:flex;gap:6px}.imp-in{flex:1;min-width:0;height:30px;padding:0 10px;font:12px var(--mono);color:var(--text);background:var(--ink);border:1px solid var(--line2);border-radius:var(--r1)}
-.imp-in:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
-.imp-msg{font-size:12px;color:var(--dim);overflow-wrap:anywhere}.imp-msg.bad{color:var(--loss)}
-.imp-msg.spin::before{content:"";display:inline-block;width:10px;height:10px;margin-right:6px;vertical-align:-1px;border:2px solid var(--line2);border-top-color:var(--accent);border-radius:50%;animation:spin .7s linear infinite}
-@keyframes spin{to{transform:rotate(360deg)}}
-dialog.pj{width:min(620px,94vw);max-height:78vh;margin:10vh auto auto;padding:14px;color:var(--text)}
-dialog.pj[open]{display:grid;grid-template-rows:auto auto auto minmax(0,1fr);gap:10px}
-.pj-h{display:flex;align-items:center;justify-content:space-between;gap:8px}.pj-h h2{margin:0;font:700 16px var(--head)}.pj-imp{height:26px;padding:0 10px;font-size:12px}
-dialog.pj input.pj-q{margin:0;width:100%;height:32px;padding:0 10px;font:13px var(--ui);color:var(--text);background:var(--ink);border:1px solid var(--line2);border-radius:var(--r1)}
-dialog.pj input.pj-q:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
-.pj-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;align-content:start;overflow:auto;padding:2px}
-.pj-card{display:grid;gap:2px;min-width:0;padding:9px 12px;text-align:left;background:var(--bg);border:1px solid var(--line);border-radius:var(--r2)}
-.pj-card:hover{background:var(--hover)}.pj-card[aria-selected=true]{border-color:var(--accent);box-shadow:inset 2px 0 var(--accent)}
-.pj-top{display:flex;align-items:center;gap:8px;min-width:0}.pj-top .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
-.pj-tag{flex:none;padding:0 6px;border:1px solid var(--accent);border-radius:var(--r1);font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:var(--accent)}
-.pj-meta{font:11px var(--mono);color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pj-none{grid-column:1/-1;padding:16px;text-align:center;color:var(--dim)}
-.pb-act{display:block;width:100%;height:28px;padding:0 8px;border-radius:var(--r1);text-align:left}.pb-act:hover,.pb-act:focus-visible{background:var(--hover);outline:0}
-.pb-sep{height:1px;margin:4px 2px;border:0;background:var(--line2)}
-
-/* Step 1.4e-2: advanced project tabs (pin, colour label, context menu, hover card, switcher). The 8 label colours are tokens; everything else uses the existing ones */
-:root{--pc-red:#FF3B4E;--pc-orange:#FF8A3D;--pc-yellow:#F2C94C;--pc-green:#16C784;--pc-teal:#2BC4B4;--pc-blue:#3B82F6;--pc-purple:#9B7DFF;--pc-pink:#F472B6}
-:root[data-theme=light]{--pc-red:#D6202F;--pc-orange:#D9650B;--pc-yellow:#B58900;--pc-green:#087F57;--pc-teal:#0E8A86;--pc-blue:#2563EB;--pc-purple:#6A3DF0;--pc-pink:#D6428A}
-.cdot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--pc)}.cdot.none{background:transparent}
-.pb-tab[data-pc]::before{content:"";position:absolute;left:0;right:0;top:0;height:3px;border-radius:6px 6px 0 0;background:var(--pc)}
-.pinic{display:inline-grid;place-items:center;flex:none;color:var(--accent)}.pinic svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
-.pb-tab .pin{display:none}
-.pb-tab.pinned{flex:0 0 auto;min-width:0;width:34px;padding:0;justify-content:center;gap:0}
-.pb-tab.pinned .pin{display:inline-grid;width:16px;height:16px}.pb-tab.pinned .nm,.pb-tab.pinned .x{display:none}
-.pb-tab.pinned .dot{position:absolute;right:5px;bottom:5px;width:5px;height:5px}
-.pb-tab.pinned.ren{flex:0 1 200px;min-width:150px;width:auto;padding:0 6px;justify-content:flex-start}.pb-tab.pinned.ren .pin{display:none}
-.pb-tab.cyc{background:var(--hover);color:var(--text);box-shadow:inset 0 0 0 1px var(--accent)}
-.pb-act:disabled{opacity:.45;cursor:default}.pb-act:disabled:hover{background:none}
-.cm-sub{margin-left:8px;color:var(--dim)}.cm .cdot{margin-left:8px}.pb-sub{min-width:0}
-.pb-sw{display:grid;grid-template-columns:repeat(4,22px);gap:6px;padding:6px 8px}
-.sw{width:22px;height:22px;border-radius:50%;background:var(--pc);border:2px solid transparent;box-shadow:inset 0 0 0 1px var(--line2)}
-.sw[aria-checked=true]{border-color:var(--text)}.sw:hover,.sw:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
-#pb-hv{position:fixed;z-index:35;max-width:300px;padding:8px 10px;background:var(--raised);border:1px solid var(--line2);border-radius:var(--r2);box-shadow:var(--shadow);font-size:12px;pointer-events:none;animation:pop .1s ease-out}
-.hv-n{margin-bottom:4px;font-weight:500;overflow-wrap:anywhere}
-.hv-d{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;margin:0;font:11px var(--mono);font-variant-numeric:tabular-nums}.hv-d dt{color:var(--dim)}.hv-d dd{margin:0;text-align:right}
-.ovl-i.ps{align-items:center}.ovl-i.ps .nm{flex:1;min-width:0}.ovl-i .dot.rn{color:var(--accent);animation:pulse 1.2s ease-in-out infinite}
