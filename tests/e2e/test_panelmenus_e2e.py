@@ -21,7 +21,7 @@ def grant(ui):
 
 
 def clip(p):
-    return p.evaluate("() => navigator.clipboard.readText()")
+    return p.evaluate("() => navigator.clipboard.readText()").replace("\r\n", "\n")
 
 
 def menu(p):
@@ -112,6 +112,7 @@ def test_02_console_last_error_and_keyboard(ui):
     grant(ui)
     run_script(ui, "_e2e_pm_bad.py", BAD_PY)
     expect(p.locator("#runinfo")).to_have_attribute("data-s", "fail")
+    expect(p.locator("#p-console .xterm-rows")).to_contain_text("[exit 1")
     p.locator("#p-console textarea.xterm-helper-textarea").focus()
     p.keyboard.press("Shift+F10")  # keyboard trigger: xterm must not swallow it
     menu(p)

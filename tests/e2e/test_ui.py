@@ -180,7 +180,7 @@ def test_06_chart_dialog_and_edit(ui):
     expect(dlg.locator(".cd-pv .js-plotly-plot")).to_be_visible()
     dlg.get_by_role("button", name="Add as card").click()
     expect(dlg).to_have_count(0)
-    assert ui.cards.count() == n + 1, "Add as card must append a local chart card"
+    expect(ui.cards).to_have_count(n + 1)
     ui.shot("chart-dialog-added")
     p.locator(".card.k-plot [aria-label='Edit chart']").first.click()  # Edit chart on the script's qb.chart
     dlg = p.locator("dialog.cdlg[open]")
@@ -189,7 +189,7 @@ def test_06_chart_dialog_and_edit(ui):
     expect(dlg.locator(".cd-pv .js-plotly-plot")).to_be_visible()
     dlg.get_by_role("button", name="Apply").click()
     expect(p.locator("#toasts")).to_contain_text("Chart updated")
-    assert ui.cards.count() == n + 1, "Edit chart must replace the card in place, not add one"
+    expect(ui.cards).to_have_count(n + 1)
     ui.shot("chart-edited")
 
 
@@ -241,6 +241,10 @@ def test_09_terminal(ui):
     p.click("[data-p=terminal]")
     term = p.locator("#p-terminal .xterm")
     expect(term).to_be_visible()
+    p.wait_for_function(
+        "() => /[$%#>❯➜]\\s*$/.test(((document.querySelector('#p-terminal .xterm-rows') || {}).innerText || '').trim())",
+        timeout=15_000,
+    )
     term.click()
     p.keyboard.type("echo qubit-e2e", delay=20)
     p.keyboard.press("Enter")

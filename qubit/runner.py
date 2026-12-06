@@ -66,18 +66,39 @@ class Runner:
             return
         loop = asyncio.get_running_loop()
 
+        mid = {"stdout": False, "stderr": False}
+        line_done = {"stdout": asyncio.Event(), "stderr": asyncio.Event()}
+        line_done["stdout"].set()
+        line_done["stderr"].set()
+
         async def pump(stream, name):
             nonlocal err
+            other = "stderr" if name == "stdout" else "stdout"
             dec = codecs.getincrementaldecoder("utf-8")("replace")
-            while True:
-                chunk = await loop.run_in_executor(None, stream.read1, 65536)
-                text = dec.decode(chunk, final=not chunk)
-                if text:
-                    if name == "stderr":
-                        err = (err + text)[-8000:]
-                    await send({"type": "output", "stream": name, "data": text})
-                if not chunk:
-                    return
+            try:
+                while True:
+                    chunk = await loop.run_in_executor(None, stream.read1, 65536)
+                    text = dec.decode(chunk, final=not chunk)
+                    if text:
+                        if mid[other]:  # let the other stream finish a partial line (e.g. unbuffered print() before \r\n)
+                            try:
+                                await asyncio.wait_for(line_done[other].wait(), 0.05)
+                            except asyncio.TimeoutError:
+                                pass
+                        if not text.endswith(("\n", "\r")):
+                            mid[name] = True
+                            line_done[name].clear()
+                        if name == "stderr":
+                            err = (err + text)[-8000:]
+                        await send({"type": "output", "stream": name, "data": text})
+                        if text.endswith(("\n", "\r")) and mid[name]:
+                            mid[name] = False
+                            line_done[name].set()
+                    if not chunk:
+                        return
+            finally:
+                mid[name] = False
+                line_done[name].set()
 
         try:
             await send({"type": "started", "path": rel, "run": run_id})

@@ -29,7 +29,7 @@ export function ctxMenu(items, { x = 0, y = 0, anchor } = {}) {
   }
   const on = (t, ev, fn, o) => { t.addEventListener(ev, fn, o); off.push(() => t.removeEventListener(ev, fn, o)); };
   on(window, 'pointerdown', (e) => { if (!el.contains(e.target)) close(); }, true);
-  on(window, 'scroll', (e) => { if (!el.contains(e.target)) close(); }, true);
+  on(window, 'scroll', (e) => { if (!el.contains(e.target) && !e.target?.classList?.contains('xterm-viewport')) close(); }, true);
   on(window, 'blur', () => close()); on(window, 'resize', () => close());
   on(el, 'focusout', (e) => { if (!closed && !el.contains(e.relatedTarget) && e.relatedTarget) close(); });
   let ta = '', taT = 0;
