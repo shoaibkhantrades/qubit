@@ -261,6 +261,8 @@ let uiT = 0;
 function flushUi() { clearTimeout(uiT); if (!hasUi(curPid)) return; const u = getUi(curPid); if (u.restored) { syncUi(u); writeUi(curPid, u); } }
 const persistUi = () => { clearTimeout(uiT); uiT = setTimeout(flushUi, 300); };
 addEventListener('beforeunload', flushUi); addEventListener('pagehide', flushUi);
+let wantOpen = null; // {id, path} from projects.js ("+" button)
+addEventListener('qubit:open-file', (e) => { wantOpen = e.detail || null; });
 async function restoreUi(pid, tk) { // reopen the saved tabs of `pid` (after its tree is loaded): at boot and on the first activation of a project
   const u = getUi(pid);
   if (u.restored || tk !== switchTk || !loaded) return;
@@ -278,6 +280,7 @@ async function restoreUi(pid, tk) { // reopen the saved tabs of `pid` (after its
     const act = tabs.has(s.active) ? s.active : [...tabs.keys()].at(-1); if (act) activate(act);
   }
   u.restored = true; T.draw(); renderTree(); persistUi();
+  if (wantOpen?.id === pid) { const w = wantOpen; wantOpen = null; if (!tabs.size && find(w.path)) openFile(w.path); } // a just-created project opens its main.py
 }
 function switchProject(to) { // A -> B
   const from = curPid; if (to === from) return;

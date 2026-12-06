@@ -1,6 +1,7 @@
 // Qubit frontend: project plumbing (Step 1.4a). Holds the active project id and attaches it to every scoped request.
 // REST: api() adds the X-Qubit-Project header. WebSocket / <a href> / window.open / img+iframe src cannot send headers: use withProject(url).
 // An empty id keeps the legacy (unscoped) behaviour. /api/projects*, /api/assets* and /api/health are global and never get the project.
+import { toast } from '/static/ui.js';
 export const state = { list: [], active: '' };
 export const getActive = () => state.active;
 export function setActive(pid) {
@@ -260,14 +261,18 @@ async function createProject(name) { // returns the new project's id
   if (!id) throw new Error('The project was created, but its id could not be determined');
   return id;
 }
-function startNew() {
+let creating = false;
+async function newProject() { // Step 1.4d-2: no name prompt; the server names it ("New Project", "New Project 2", ...) and seeds main.py
   toggleMenu(false);
-  const cur = strip.querySelector('.new input');
-  if (cur) { cur.focus(); return; }
-  const ph = mk('div', 'pb-tab new'), inp = mk('input', 'rin');
-  inp.placeholder = 'Project name'; inp.setAttribute('aria-label', 'New project name');
-  ph.append(inp); strip.append(ph); ph.scrollIntoView?.({ inline: 'nearest' }); inp.focus();
-  inlineInput(inp, async (name) => { activate(await createProject(name)); }, () => ph.remove());
+  if (creating) return;
+  creating = true; showErr(null);
+  const add = document.getElementById('pb-add'); add.disabled = true;
+  try {
+    const id = await createProject('');
+    window.dispatchEvent(new CustomEvent('qubit:open-file', { detail: { id, path: 'main.py' } })); // app.js opens main.py once the new project's tree is loaded
+    activate(id);
+  } catch (e) { showErr(add, e.message || 'Could not create the project'); setTimeout(() => showErr(null), 5000); }
+  finally { creating = false; add.disabled = false; }
 }
 
 async function deleteProject(id) { // existing delete route, then drop its tab (+ activate a neighbour if it was the active one)
@@ -291,6 +296,10 @@ function toggleMenu(force) {
 }
 function renderMenu(confirmId = '', err = '') {
   menu.replaceChildren();
+  for (const [label, fn] of [['Import Folder…', () => openProjectDialog({ importNow: true })], ['Open Project…', () => openProjectDialog()]]) { // Step 1.4d-2
+    const b = mk('button', 'pb-act', label); b.type = 'button'; b.onclick = () => { toggleMenu(false); fn(); }; menu.append(b);
+  }
+  menu.append(mk('hr', 'pb-sep'));
   if (!state.list.length) menu.append(mk('div', 'pb-empty', 'No projects'));
   for (const p of state.list) {
     const row = mk('div', 'pb-row');
@@ -352,6 +361,95 @@ async function pollRuns() { // one GET per OPEN project (explicit project overri
   } finally { polling = false; }
 }
 
+// ---- Step 1.4d-2: Open Project modal + the one shared Import Folder flow ----
+const inPywebview = () => typeof window.pywebview?.api?.pick_folder === 'function';
+const when = (iso) => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }); };
+function metaLine(p) { // whatever /api/projects returns: a file count if present, else the last-modified date
+  const n = ['file_count', 'files_count', 'n_files', 'files'].map((k) => p?.[k]).find((v) => Number.isInteger(v)), d = when(p?.updated_at || p?.created_at);
+  return [n != null ? `${n} file${n === 1 ? '' : 's'}` : '', d ? `Modified ${d}` : ''].filter(Boolean).join(' · ');
+}
+let importing = false;
+async function importFolder(h) { // THE import flow. h = host UI from importBlock(): welcome screen and modal both use it
+  if (importing) return;
+  let path = '';
+  if (inPywebview()) {
+    try { path = await window.pywebview.api.pick_folder(); } catch (e) { h.say(`Could not open the folder picker: ${e?.message || e}`, true); return; }
+    if (!path) return; // picker cancelled
+  } else { path = h.typed(); if (!path) { h.reveal(); return; } } // browsers cannot give real paths: paste one
+  importing = true; h.busy(true); h.say('Copying…', false, true);
+  try {
+    const r = await api('/api/projects/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }) });
+    const j = await r.json().catch(() => null);
+    if (!r.ok) throw new Error(errText(j, r));
+    const m = j?.project ?? j, before = new Set(state.list.map((p) => p?.id));
+    let id = typeof m?.id === 'string' ? m.id : '';
+    try { await reloadList(); } catch { if (id && !state.list.some((p) => p?.id === id)) state.list.push({ id, name: m.name || id }); }
+    if (!id) id = state.list.find((p) => p?.id && !before.has(p.id))?.id || '';
+    if (!id) throw new Error('The folder was copied, but the new project could not be found');
+    h.say(''); h.done(); activate(id); toast('Copied into Qubit projects', 'ok');
+  } catch (e) { h.say(e.message || 'Import failed', true); } // a 400 keeps the host open with the server's message
+  finally { importing = false; h.busy(false); }
+}
+function importBlock(scope) { // inline status line + (browser mode) a path box. scope: element whose buttons/inputs are disabled while copying
+  const el = mk('div', 'imp'), row = mk('div', 'imp-row'), inp = mk('input', 'imp-in'), go = mk('button', 'btn primary', 'Copy'), msg = mk('div', 'imp-msg');
+  inp.type = 'text'; inp.spellcheck = false; inp.autocomplete = 'off'; inp.placeholder = 'Paste a folder path, e.g. D:\\Work\\my-project'; inp.setAttribute('aria-label', 'Folder path to import');
+  go.type = 'button'; row.hidden = msg.hidden = true; msg.setAttribute('role', 'status'); row.append(inp, go); el.append(row, msg);
+  const h = {
+    el, done: () => {}, typed: () => inp.value.trim(), trigger: () => importFolder(h),
+    reveal: () => { row.hidden = false; inp.focus(); },
+    say: (t, bad = false, spin = false) => { msg.textContent = t; msg.hidden = !t; msg.classList.toggle('bad', bad); msg.classList.toggle('spin', spin); },
+    busy: (on) => { for (const b of scope().querySelectorAll('button, input')) b.disabled = on; if (!on) inp.focus?.(); },
+  };
+  go.onclick = () => h.trigger();
+  inp.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); h.trigger(); } };
+  inp.oninput = () => { if (msg.classList.contains('bad')) h.say(''); };
+  return h;
+}
+
+let dlgEl = null;
+function openProjectDialog({ importNow = false } = {}) {
+  if (dlgEl) { dlgEl.close(); }
+  const d = dlgEl = mk('dialog', 'pj'), head = mk('div', 'pj-h'), imp = mk('button', 'btn pj-imp', 'Import Folder'), q = mk('input', 'pj-q'), grid = mk('div', 'pj-grid');
+  imp.type = 'button'; q.type = 'search'; q.placeholder = 'Search projects…'; q.spellcheck = false; q.autocomplete = 'off'; q.setAttribute('aria-label', 'Search projects');
+  grid.setAttribute('role', 'listbox'); grid.setAttribute('aria-label', 'Projects');
+  const title = mk('h2', '', 'Open Project'); title.id = 'pj-t'; d.setAttribute('aria-labelledby', 'pj-t');
+  const h = importBlock(() => d); h.done = () => d.close();
+  head.append(title, imp); d.append(head, q, h.el, grid);
+  let shown = [], at = 0;
+  const mark = () => { [...grid.children].forEach((c, i) => { c.setAttribute('aria-selected', String(i === at)); if (i === at) c.scrollIntoView?.({ block: 'nearest' }); }); };
+  const pick = (p) => { d.close(); activate(p.id); };
+  function draw() {
+    const t = q.value.trim().toLowerCase();
+    shown = state.list.filter((p) => p && (!t || String(p.name).toLowerCase().includes(t) || String(p.id).toLowerCase().includes(t)));
+    at = Math.max(0, Math.min(at, shown.length - 1));
+    grid.replaceChildren(...shown.map((p) => {
+      const c = mk('button', 'pj-card'), top = mk('span', 'pj-top');
+      c.type = 'button'; c.tabIndex = -1; c.setAttribute('role', 'option'); c.title = p.name;
+      top.append(mk('span', 'nm', p.name));
+      if (open.includes(p.id)) top.append(mk('span', 'pj-tag', p.id === state.active ? 'active' : 'open'));
+      c.append(top, mk('span', 'pj-meta', metaLine(p) || p.id));
+      c.onclick = () => pick(p);
+      return c;
+    }));
+    if (!shown.length) grid.append(mk('div', 'pj-none', state.list.length ? 'No project matches your search' : 'No projects'));
+    mark();
+  }
+  q.oninput = () => { at = 0; draw(); };
+  q.onkeydown = (e) => {
+    e.stopPropagation(); // typing never reaches the global shortcuts
+    const step = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: 2, ArrowUp: -2 }[e.key]; // two columns
+    if (step) { e.preventDefault(); if (shown.length) { at = Math.max(0, Math.min(shown.length - 1, at + step)); mark(); } }
+    else if (e.key === 'Enter' && !e.isComposing && shown[at]) { e.preventDefault(); pick(shown[at]); }
+  };
+  imp.onclick = () => h.trigger();
+  d.addEventListener('cancel', (e) => { if (importing) e.preventDefault(); }); // Esc: closes, except while copying
+  d.addEventListener('mousedown', (e) => { if (e.target === d && !importing) d.close(); }); // backdrop click
+  d.addEventListener('close', () => { d.remove(); if (dlgEl === d) dlgEl = null; });
+  document.body.append(d); d.showModal(); draw(); q.focus();
+  reloadList().then(draw).catch(() => {}); // fresh counts / dates
+  if (importNow) h.trigger();
+}
+
 // ---- Window controls (frameless pywebview window). Hidden in a browser and with QUBIT_NATIVE_FRAME=1 (no JS bridge then) ----
 function initWindowControls() {
   const wc = document.getElementById('wc');
@@ -397,6 +495,14 @@ export async function initProjectBar() { // call once, after loadProjects(). Nev
     const add = document.getElementById('pb-add');
     if (!state.list.length) { for (const e of [wrapEl, add, menuBtn]) if (e) e.hidden = true; return; } // legacy server without projects: title row without tabs
     inited = true;
+    const box = document.getElementById('wl-box'); // welcome screen buttons (Step 1.4d-2)
+    if (box) {
+      const wh = importBlock(() => box); document.getElementById('wl-host').append(wh.el);
+      document.getElementById('wl-open').onclick = () => openProjectDialog();
+      document.getElementById('wl-imp').onclick = () => wh.trigger();
+      addEventListener('qubit:project', () => wh.say('')); // a message belongs to the project screen it was shown on
+      box.hidden = false;
+    }
     let saved = null;
     try { const r = await api('/api/projects/state'); if (r.ok) saved = await r.json(); } catch { /* fall back to the active project only */ }
     const ids = new Set(state.list.map((p) => p?.id));
@@ -433,7 +539,7 @@ export async function initProjectBar() { // call once, after loadProjects(). Nev
       else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(t.dataset.id); }
       else if (sib?.classList.contains('pb-tab')) { e.preventDefault(); sib.focus(); }
     });
-    add.addEventListener('click', startNew);
+    add.addEventListener('click', newProject);
     menuBtn.addEventListener('click', () => toggleMenu());
     menu.addEventListener('keydown', (e) => { if (e.key === 'Escape') { toggleMenu(false); menuBtn.focus(); } });
     document.addEventListener('pointerdown', (e) => { if (menuOpen && !menu.contains(e.target) && !menuBtn.contains(e.target)) toggleMenu(false); }, true);
@@ -446,7 +552,7 @@ export async function initProjectBar() { // call once, after loadProjects(). Nev
     });
     addEventListener('keydown', (e) => { // Ctrl+Alt+T / Ctrl+Alt+W: capture phase (Monaco must not swallow them); not used by app.js (its Alt shortcuts require no Ctrl)
       if (!e.ctrlKey || !e.altKey || e.shiftKey || e.metaKey || e.isComposing || e.getModifierState?.('AltGraph') || document.querySelector('dialog[open]')) return;
-      const k = e.key.toLowerCase(), go = e.code === 'KeyT' || k === 't' ? startNew : e.code === 'KeyW' || k === 'w' ? () => closeTab() : null;
+      const k = e.key.toLowerCase(), go = e.code === 'KeyT' || k === 't' ? newProject : e.code === 'KeyW' || k === 'w' ? () => closeTab() : null;
       if (go) { e.preventDefault(); e.stopPropagation(); go(); }
     }, true);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) pollRuns(); });

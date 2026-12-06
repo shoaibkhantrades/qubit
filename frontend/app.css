@@ -316,3 +316,25 @@ dialog.diff{width:min(1100px,96vw);height:min(640px,88vh);margin:auto;padding:0}
 .pb-yes{background:var(--loss);color:var(--accent-fg)}.pb-no{border:1px solid var(--line2);color:var(--text)}.pb-rowerr{flex:1 1 100%;color:var(--loss);font-size:12px}
 .pb-empty{padding:8px;color:var(--dim)}
 #pb-err{position:absolute;top:calc(var(--top-h) + 2px);left:0;z-index:31;max-width:320px;padding:4px 8px;border:1px solid var(--loss);border-radius:var(--r1);background:var(--raised);color:var(--loss);font-size:12px;box-shadow:var(--shadow)}
+
+/* Step 1.4d-2: welcome buttons, Open Project modal, import status (tokens only) */
+.wl-box{margin-top:20px}.wl-acts{display:flex;justify-content:center;gap:8px}
+.imp{display:grid;gap:6px;margin-top:10px;text-align:left}.imp:empty{display:none}
+.imp-row{display:flex;gap:6px}.imp-in{flex:1;min-width:0;height:30px;padding:0 10px;font:12px var(--mono);color:var(--text);background:var(--ink);border:1px solid var(--line2);border-radius:var(--r1)}
+.imp-in:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.imp-msg{font-size:12px;color:var(--dim);overflow-wrap:anywhere}.imp-msg.bad{color:var(--loss)}
+.imp-msg.spin::before{content:"";display:inline-block;width:10px;height:10px;margin-right:6px;vertical-align:-1px;border:2px solid var(--line2);border-top-color:var(--accent);border-radius:50%;animation:spin .7s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+dialog.pj{width:min(620px,94vw);max-height:78vh;margin:10vh auto auto;padding:14px;color:var(--text)}
+dialog.pj[open]{display:grid;grid-template-rows:auto auto auto minmax(0,1fr);gap:10px}
+.pj-h{display:flex;align-items:center;justify-content:space-between;gap:8px}.pj-h h2{margin:0;font:700 16px var(--head)}.pj-imp{height:26px;padding:0 10px;font-size:12px}
+dialog.pj input.pj-q{margin:0;width:100%;height:32px;padding:0 10px;font:13px var(--ui);color:var(--text);background:var(--ink);border:1px solid var(--line2);border-radius:var(--r1)}
+dialog.pj input.pj-q:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.pj-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;align-content:start;overflow:auto;padding:2px}
+.pj-card{display:grid;gap:2px;min-width:0;padding:9px 12px;text-align:left;background:var(--bg);border:1px solid var(--line);border-radius:var(--r2)}
+.pj-card:hover{background:var(--hover)}.pj-card[aria-selected=true]{border-color:var(--accent);box-shadow:inset 2px 0 var(--accent)}
+.pj-top{display:flex;align-items:center;gap:8px;min-width:0}.pj-top .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
+.pj-tag{flex:none;padding:0 6px;border:1px solid var(--accent);border-radius:var(--r1);font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:var(--accent)}
+.pj-meta{font:11px var(--mono);color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pj-none{grid-column:1/-1;padding:16px;text-align:center;color:var(--dim)}
+.pb-act{display:block;width:100%;height:28px;padding:0 8px;border-radius:var(--r1);text-align:left}.pb-act:hover,.pb-act:focus-visible{background:var(--hover);outline:0}
+.pb-sep{height:1px;margin:4px 2px;border:0;background:var(--line2)}
