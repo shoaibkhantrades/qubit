@@ -254,7 +254,13 @@ function startRename(id) {
 }
 
 async function createProject(name) { // returns the new project's id
-  const j = await call('create', undefined, name ? { name } : {}), m = j?.project ?? j, before = new Set(state.list.map((p) => p?.id));
+  let j;
+  if (name) j = await call('create', undefined, { name });
+  else { // no name: ask the server to auto-name (name: null). If this server build rejects null, pick the next free "New Project N" here instead
+    try { j = await call('create', undefined, { name: null }); }
+    catch { await reloadList().catch(() => {}); const used = new Set(state.list.map((p) => String(p?.name).toLowerCase())); let n = 1, nm = 'New Project'; while (used.has(nm.toLowerCase())) nm = `New Project ${++n}`; j = await call('create', undefined, { name: nm }); }
+  }
+  const m = j?.project ?? j, before = new Set(state.list.map((p) => p?.id));
   let id = typeof m?.id === 'string' ? m.id : '';
   try { await reloadList(); } catch { if (id && !state.list.some((p) => p?.id === id)) state.list.push({ id, name: m.name || name || id }); }
   if (!id) id = state.list.find((p) => p?.id && !before.has(p.id))?.id || '';
@@ -296,7 +302,7 @@ function toggleMenu(force) {
 }
 function renderMenu(confirmId = '', err = '') {
   menu.replaceChildren();
-  for (const [label, fn] of [['Import Folder…', () => openProjectDialog({ importNow: true })], ['Open Project…', () => openProjectDialog()]]) { // Step 1.4d-2
+  for (const [label, fn] of [['New Project', newProject], ['Open Project…', () => openProjectDialog()], ['Import Folder…', () => openProjectDialog({ importNow: true })]]) { // Step 1.4d-2
     const b = mk('button', 'pb-act', label); b.type = 'button'; b.onclick = () => { toggleMenu(false); fn(); }; menu.append(b);
   }
   menu.append(mk('hr', 'pb-sep'));
