@@ -128,36 +128,49 @@ const btabs = [...$('#btabs').querySelectorAll('[data-p]')];
 function showPane(b) {
   for (const t of btabs) { const on = t === b; t.classList.toggle('on', on); t.setAttribute('aria-selected', on); t.tabIndex = on ? 0 : -1; $('#p-' + t.dataset.p).hidden = !on; }
   $('#con-acts').hidden = b.dataset.p !== 'console'; $('#term-acts').hidden = b.dataset.p !== 'terminal';
-  if (b.dataset.p === 'terminal') shellStart();
+  if (b.dataset.p === 'terminal') termShow(curPid);
 }
-// ---- terminal (Phase 7b): the user's own shell over /ws/term (git, uv, qubit); created on first open, the Console stays read-only ----
-let sh = null, shWs = null, shFit = null, shLive = false;
+// ---- terminal (Phase 7b; per project since Step 1.4c-3): one xterm + /ws/term socket per project in ui[pid].term, created on the first Terminal-tab visit; hidden (never disposed) while another project is active ----
+const terms = new Set(); // every terminal ever created (theme changes); disposed ones are pruned by container.isConnected
 const shTheme = () => ({ ...termTheme(), cursor: C('accent'), cursorAccent: C('ink') });
-function shellStart(fresh) {
-  if (!sh) {
-    sh = new Terminal({ cursorBlink: true, allowProposedApi: true, rightClickSelectsWord: false, scrollback: 10000, fontFamily: MONO, fontSize: 13, fontWeight: '400', fontWeightBold: '500', lineHeight: 1.2, minimumContrastRatio: 4.5, theme: shTheme() });
-    shFit = new FitAddon.FitAddon(); sh.loadAddon(shFit); sh.open($('#p-terminal'));
-    sh.attachCustomKeyEventHandler((e) => { // Ctrl+C copies a selection (else ^C goes to the shell); Ctrl+V / Ctrl+Shift+V = native paste event
-      if (e.type !== 'keydown' || !(e.ctrlKey || e.metaKey) || e.altKey) return true;
-      const k = e.key.toLowerCase();
-      if (k === 'c' && (e.shiftKey || sh.hasSelection())) { navigator.clipboard.writeText(sh.getSelection()).catch(() => {}); sh.clearSelection(); e.preventDefault(); return false; }
-      return k !== 'v';
-    });
-    sh.onData((d) => { if (shLive) shWs.send(JSON.stringify({ type: 'input', data: d })); else if (d.includes('\r')) shellStart(true); }); // Enter after exit = new shell
-    sh.onResize(({ cols, rows }) => shLive && shWs.send(JSON.stringify({ type: 'resize', cols, rows })));
-    new ResizeObserver(() => { if (!$('#p-terminal').hidden) try { shFit.fit(); } catch { /* hidden */ } }).observe($('#p-terminal'));
-  }
-  if (shWs && !fresh) return;
-  if (shWs) { shWs.onclose = null; shWs.close(); sh.reset(); } // closing the socket kills the old shell tree server-side
-  try { shFit.fit(); } catch { /* hidden */ }
-  const w = shWs = new WebSocket(withProject(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/term?token=${TOKEN}&cols=${sh.cols}&rows=${sh.rows}`));
-  const note = (s) => sh.write(`\r\n\x1b[2m[${s}: press Enter for a new shell]\x1b[0m\r\n`);
-  w.onopen = () => { shLive = true; };
-  w.onmessage = (e) => { const m = JSON.parse(e.data); if (m.type === 'output') sh.write(m.data); else if (m.type === 'exit') { shLive = false; note('process exited' + (m.code != null ? ' with code ' + m.code : '')); } else if (m.type === 'error') sh.write(`\x1b[91m${m.message}\x1b[0m\r\n`); };
-  w.onclose = () => { if (shLive) note('connection closed'); shLive = false; };
+const termPaneOn = () => !$('#p-terminal').hidden;
+function termMake(pid) {
+  const container = document.createElement('div'); container.className = 'term-host'; container.style.cssText = 'width:100%;height:100%'; $('#p-terminal').append(container);
+  const xterm = new Terminal({ cursorBlink: true, allowProposedApi: true, rightClickSelectsWord: false, scrollback: 10000, fontFamily: MONO, fontSize: 13, fontWeight: '400', fontWeightBold: '500', lineHeight: 1.2, minimumContrastRatio: 4.5, theme: shTheme() });
+  const fit = new FitAddon.FitAddon(); xterm.loadAddon(fit); xterm.open(container);
+  const t = { xterm, fit, socket: null, container, st: 'idle', ro: null }; // st: idle | conn | live | dead
+  xterm.attachCustomKeyEventHandler((e) => { // Ctrl+C copies a selection (else ^C goes to the shell); Ctrl+V / Ctrl+Shift+V = native paste event
+    if (e.type !== 'keydown' || !(e.ctrlKey || e.metaKey) || e.altKey) return true;
+    const k = e.key.toLowerCase();
+    if (k === 'c' && (e.shiftKey || xterm.hasSelection())) { navigator.clipboard.writeText(xterm.getSelection()).catch(() => {}); xterm.clearSelection(); e.preventDefault(); return false; }
+    return k !== 'v';
+  });
+  xterm.onData((d) => { if (t.st === 'live') t.socket.send(JSON.stringify({ type: 'input', data: d })); else if (t.st === 'dead' && d.includes('\r')) termStart(pid, t, true); }); // Enter after exit = new shell (same xterm); ignored while connecting: no duplicate sockets
+  xterm.onResize(({ cols, rows }) => t.st === 'live' && t.socket.send(JSON.stringify({ type: 'resize', cols, rows })));
+  t.ro = new ResizeObserver(() => { if (t.container.style.display !== 'none' && termPaneOn()) try { fit.fit(); xterm.refresh(0, xterm.rows - 1); } catch { /* hidden */ } }); t.ro.observe(container);
+  terms.add(t); return t;
 }
-$('#term-new').onclick = () => { shellStart(true); sh.focus(); };
-btabs.forEach((b) => { b.onclick = () => { showPane(b); togglePanel('bottom', false); if (b.dataset.p === 'terminal') requestAnimationFrame(() => sh.focus()); }; }); // clicking a tab of the minimised panel opens it
+function termStart(pid, t, fresh) { // (re)connect this project's shell; output is routed by the socket's own pid/terminal, never by the active project
+  if (t.socket) { if (!fresh && t.st !== 'dead') return; const o = t.socket; o.onopen = o.onmessage = o.onclose = null; try { o.close(); } catch { /* closed */ } t.socket = null; } // closing the socket kills the old shell tree server-side
+  if (fresh) t.xterm.reset();
+  try { t.fit.fit(); } catch { /* hidden */ }
+  t.st = 'conn';
+  const w = t.socket = new WebSocket(withProject(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/term?token=${TOKEN}&cols=${t.xterm.cols}&rows=${t.xterm.rows}`, pid));
+  const dead = (s) => { if (t.socket !== w || t.st === 'dead') return; t.st = 'dead'; t.xterm.write(`\r\n\x1b[2m[${s}] press Enter to restart\x1b[0m\r\n`); };
+  w.onopen = () => { if (t.socket === w) t.st = 'live'; };
+  w.onmessage = (e) => { const m = JSON.parse(e.data); if (m.type === 'output') t.xterm.write(m.data); else if (m.type === 'exit') dead('process exited'); else if (m.type === 'error') t.xterm.write(`\x1b[91m${m.message}\x1b[0m\r\n`); };
+  w.onclose = () => dead('connection closed');
+}
+function termShow(pid) { // the Terminal tab is (becoming) visible for pid: create lazily, show its container, fit + tell the shell
+  const u = getUi(pid), t = u.term ||= termMake(pid);
+  for (const el of $('#p-terminal').children) el.style.display = el === t.container ? '' : 'none';
+  if (!t.socket) termStart(pid, t);
+  try { t.fit.fit(); } catch { /* hidden */ }
+  if (t.st === 'live') t.socket.send(JSON.stringify({ type: 'resize', cols: t.xterm.cols, rows: t.xterm.rows }));
+  return t;
+}
+$('#term-new').onclick = () => { const t = termShow(curPid); termStart(curPid, t, true); t.xterm.focus(); };
+btabs.forEach((b) => { b.onclick = () => { showPane(b); togglePanel('bottom', false); if (b.dataset.p === 'terminal') requestAnimationFrame(() => getUi(curPid).term?.xterm.focus()); }; }); // clicking a tab of the minimised panel opens it
 $('#btabs').onkeydown = (e) => { const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key], i = btabs.indexOf(document.activeElement); if (d && i >= 0) { const b = btabs[(i + d + btabs.length) % btabs.length]; b.focus(); showPane(b); } };
 
 // ---- Monaco: theme built from the same tokens ----
@@ -210,7 +223,7 @@ function applyTheme(mode) {
   root.dataset.theme = mode;
   try { localStorage.setItem('qubit.theme', mode); } catch { /* storage blocked */ }
   const b = $('#theme'); b.replaceChildren(ic(mode === 'dark' ? 'sun' : 'moon')); b.title = b.ariaLabel = `Switch to ${mode === 'dark' ? 'light' : 'dark'} mode`;
-  term.options.theme = termTheme(); if (sh) sh.options.theme = shTheme(); defineTheme('qubit-' + mode); monaco.editor.setTheme('qubit-' + mode); results?.theme(); bc.postMessage({ t: 'theme', mode });
+  term.options.theme = termTheme(); for (const t of terms) { if (!t.container.isConnected) terms.delete(t); else t.xterm.options.theme = shTheme(); } defineTheme('qubit-' + mode); monaco.editor.setTheme('qubit-' + mode); results?.theme(); bc.postMessage({ t: 'theme', mode });
 }
 $('#theme').onclick = () => applyTheme(root.dataset.theme === 'dark' ? 'light' : 'dark');
 applyTheme(root.dataset.theme);
@@ -268,6 +281,7 @@ async function restoreUi(pid, tk) { // reopen the saved tabs of `pid` (after its
 }
 function switchProject(to) { // A -> B
   const from = curPid; if (to === from) return;
+  if (hasUi(from)) { const ft = getUi(from).term; if (ft) ft.container.style.display = 'none'; } // hidden, never disposed: its shell keeps running
   const tk = ++switchTk;
   if (hasUi(from)) { const u = getUi(from); syncUi(u); writeUi(from, u); } // a closed / deleted project was already dropped
   curPid = to; const u = getUi(to);
@@ -276,6 +290,7 @@ function switchProject(to) { // A -> B
   expanded.clear(); for (const p of u.expanded) expanded.add(p);
   active = null; activate(tabs.has(u.active) ? u.active : [...tabs.keys()].at(-1) || null); // none -> welcome screen
   renderCon(); paintRun(); paintConn(); lang?.problems.refresh(); connect(to); // console, status chips and Problems follow the new project; its socket opens on the first visit
+  if (termPaneOn()) termShow(to); // Terminal tab open: show (or lazily create) B's shell
   loadTree().then(() => restoreUi(to, tk));
 }
 addEventListener('qubit:project', (e) => switchProject(e.detail?.id ?? ''));

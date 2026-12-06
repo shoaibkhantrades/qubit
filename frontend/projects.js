@@ -14,8 +14,9 @@ export function setActive(pid) {
 // tabs: the tab objects {path, dirty, model, ...} of a parked project; models: every Monaco model of the project keyed `${pid}::${path}`; restored: saved tabs (localStorage qubit.ui.<pid>) already reopened
 const uis = new Map();
 export const hasUi = (pid) => uis.has(pid);
+// Step 1.4c-3: term {xterm, fit, socket, container, st, ro} (created lazily on the first Terminal-tab visit; app.js owns it)
 // Step 1.4c-2: consoleBuffer (rendered entries, app.js caps it) / conLines, run {state,text,started,t0,timer,last} (status bar + Run/Stop), conn (status-bar socket chip), ws (this project's /ws socket) + wsTry / wsT (reconnect backoff) / wasDown
-export function getUi(pid) { if (!uis.has(pid)) uis.set(pid, { tabs: [], active: null, expanded: new Set(), views: new Map(), models: new Map(), restored: false, consoleBuffer: [], conLines: 0, run: { state: 'idle', text: 'Idle', started: false, t0: 0, timer: 0, last: {} }, conn: { s: 'idle', text: 'Connecting' }, ws: null, wsTry: 0, wsT: 0, wasDown: false }); return uis.get(pid); }
+export function getUi(pid) { if (!uis.has(pid)) uis.set(pid, { tabs: [], active: null, expanded: new Set(), views: new Map(), models: new Map(), restored: false, consoleBuffer: [], conLines: 0, run: { state: 'idle', text: 'Idle', started: false, t0: 0, timer: 0, last: {} }, conn: { s: 'idle', text: 'Connecting' }, ws: null, wsTry: 0, wsT: 0, wasDown: false, term: null }); return uis.get(pid); }
 export const mkey = (pid, path) => `${pid}::${path}`;
 export function trackModel(tab) { // register tab.model under `${tab.pid}::${tab.path}`; call again after the path changed
   const u = getUi(tab.pid);
@@ -25,7 +26,9 @@ export function trackModel(tab) { // register tab.model under `${tab.pid}::${tab
 }
 export function disposeProjectUi(pid, forget = false) { // project tab closed / project deleted: dispose its models (unsaved edits are gone) and drop ui[pid]; forget also removes the saved tab list
   const u = uis.get(pid); uis.delete(pid);
-  if (u) { clearTimeout(u.wsT); clearInterval(u.run.timer); const w = u.ws; u.ws = null; try { w?.close(); } catch { /* already closed */ } } // u.ws = null first: the socket's onclose must not reconnect
+  if (u) { clearTimeout(u.wsT); clearInterval(u.run.timer); const w = u.ws; u.ws = null; try { w?.close(); } catch { /* already closed */ }
+    const t = u.term; u.term = null;
+    if (t) { const o = t.socket; t.socket = null; t.st = 'dead'; if (o) { o.onopen = o.onmessage = o.onclose = null; try { o.close(); } catch { /* already closed */ } } try { t.ro?.disconnect(); t.xterm.dispose(); } catch { /* already disposed */ } t.container.remove(); } } // u.ws = null first: the socket's onclose must not reconnect
   for (const m of [...(u?.models.values() || [])]) { try { m.dispose(); } catch { /* already disposed */ } }
   if (forget) { try { localStorage.removeItem('qubit.ui.' + pid); } catch { /* storage blocked */ } }
 }
