@@ -254,9 +254,9 @@ function startRename(id) {
 }
 
 async function createProject(name) { // returns the new project's id
-  const j = await call('create', undefined, { name }), m = j?.project ?? j, before = new Set(state.list.map((p) => p?.id));
+  const j = await call('create', undefined, name ? { name } : {}), m = j?.project ?? j, before = new Set(state.list.map((p) => p?.id));
   let id = typeof m?.id === 'string' ? m.id : '';
-  try { await reloadList(); } catch { if (id && !state.list.some((p) => p?.id === id)) state.list.push({ id, name: m.name || name }); }
+  try { await reloadList(); } catch { if (id && !state.list.some((p) => p?.id === id)) state.list.push({ id, name: m.name || name || id }); }
   if (!id) id = state.list.find((p) => p?.id && !before.has(p.id))?.id || '';
   if (!id) throw new Error('The project was created, but its id could not be determined');
   return id;
