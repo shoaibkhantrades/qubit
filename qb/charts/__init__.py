@@ -356,14 +356,11 @@ def draw(type, data=None, *, title=None, tab=None, id=None, height=None, editabl
     editable=True stores the source next to the plot (<=500k rows; all columns of a small frame, else only the used ones) so the viewer's "Edit chart" can change type/axes/aggregation."""
     if type == "?":
         return print(catalog_text())
-    studio = kw.pop("studio", None)  # Studio mode preset (title/subtitle/note), validated by qb.show
     type, kw = resolve(type, kw)
     c = get(type)
     df, roles, opts = bind(c, data, kw)
     sp = _build(c, df, roles, opts, title)
     o = {"height": height} if height else {}
-    if studio is not None:
-        o["studio"] = studio
     if sp.get("sampled"):
         o["sampled"] = sp.pop("sampled")
     src = None

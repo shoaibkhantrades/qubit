@@ -13,7 +13,7 @@ export const ICONS = {
   chev: '<path d="M6 3.5 10.5 8 6 12.5"/>', x: '<path d="M4 4l8 8M12 4l-8 8"/>', pencil: '<path d="M2.5 13.5l.6-3.2 7.4-7.4 2.6 2.6-7.4 7.4zM9 4.4l2.6 2.6"/>',
   trash: '<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.4 4.5l.6 8.7h6l.6-8.7M7 7v4M9 7v4"/>', copy: '<rect x="5.5" y="5.5" width="8" height="8" rx="1.2"/><path d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/>',
   sun: '<circle cx="8" cy="8" r="2.8"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M3.6 12.4l1.1-1.1M11.3 4.7l1.1-1.1"/>', moon: '<path d="M13 9.6A5.6 5.6 0 0 1 6.4 3a5.6 5.6 0 1 0 6.6 6.6z"/>',
-  studio: '<rect x="1.8" y="3.5" width="12.4" height="9" rx="1"/><path d="M6.8 6.2v3.6L10 8z"/>', left: '<path d="M10 3 5 8l5 5"/>', right: '<path d="M6 3l5 5-5 5"/>',
+  left: '<path d="M10 3 5 8l5 5"/>', right: '<path d="M6 3l5 5-5 5"/>',
   ban: '<circle cx="8" cy="8" r="5.6"/><path d="M4 12 12 4"/>', expand: '<path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/>', shrink: '<path d="M6 2.5V6H2.5M13.5 6H10V2.5M10 13.5V10h3.5M2.5 10H6v3.5"/>',
   popout: '<path d="M9 2.5h4.5V7M13.5 2.5 7.5 8.5M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3"/>',
   terminal: '<rect x="1.8" y="3" width="12.4" height="10" rx="1.4"/><path d="M4.8 6.6 7 8.2 4.8 9.8M8.6 10.2h2.8"/>', prompt: '<path d="M3 4.5 7 8l-4 3.5M8.5 12h4.5"/>',

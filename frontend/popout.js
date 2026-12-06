@@ -7,7 +7,7 @@ const bc = new BroadcastChannel('qubit-results'), root = document.documentElemen
 $('#dock').onclick = () => window.close();
 addEventListener('message', (e) => {
   if (results || e.origin !== location.origin || e.source !== opener || e.data?.type !== 'qubit-popout-init' || typeof e.data.token !== 'string') return;
-  results = mount($('#results-body'), { token: e.data.token, C, ic, menu, toast, ask, runsel: $('#runsel'), colsBtn: $('#cols'), moreBtn: $('#rmore'), studioBtn: $('#studio') });
+  results = mount($('#results-body'), { token: e.data.token, C, ic, menu, toast, ask, runsel: $('#runsel'), colsBtn: $('#cols'), moreBtn: $('#rmore') });
   (e.data.live ? results.follow(e.data.live.run, e.data.live.path) : results.restore()).catch((x) => toast(x.message));
 });
 bc.onmessage = ({ data: m }) => {

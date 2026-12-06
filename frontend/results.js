@@ -4,7 +4,6 @@ import { resolve, MAP } from '/static/tokens.js';
 import { echartsRenderer } from '/static/echarts.js';
 import { d3Renderer } from '/static/d3charts.js';
 import { chartDialog, toItem } from '/static/chartdlg.js';
-import { openStudio } from '/static/studio.js';
 const h = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
 const OPS = { contains: 'contains', '=': '=', '!=': '!=', '>': '>', '>=': '>=', '<': '<', '<=': '<=', between: 'between', isnull: 'is null' };
 const TONE = { gain: 'var(--gain)', loss: 'var(--loss)', accent: 'var(--accent)', amber: 'var(--amber)', violet: 'var(--violet)' };
@@ -54,14 +53,14 @@ export function mount(container, deps) {
       colorscale: { sequential: [[0, c.bg], [1, c.way[0]]], diverging: [[0, c.down], [0.5, c.grid], [1, c.up]] } },
       data: { candlestick: [{ increasing: { line: { color: c.up } }, decreasing: { line: { color: c.down } } }], ohlc: [{ increasing: { line: { color: c.up } }, decreasing: { line: { color: c.down } } }] } };
   }
-  const figure = (spec, p, size, narrow, fx) => { // the ONE place a spec becomes a Plotly figure (card, theme toggle, PNG/4K/SVG/clipboard, report, pop-out): "@token" colours are resolved here, on a clone
+  const figure = (spec, p, size, narrow) => { // the ONE place a spec becomes a Plotly figure (card, theme toggle, PNG/4K/SVG/clipboard, report, pop-out): "@token" colours are resolved here, on a clone
     const f = { data: structuredClone(spec.data || []), layout: structuredClone(spec.layout || {}) }; resolve(f, (n) => C(MAP[p][n]));
     const out = { data: f.data, layout: { margin: { l: narrow ? 44 : 56, r: narrow ? 12 : 24, t: 40, b: 44 }, ...f.layout, template: template(p, narrow), ...(size ? { width: size[0], height: size[1], autosize: false } : { autosize: true }) } };
-    return fx ? fx.fig(out, size?.[0]) : out; // Studio mode (studio.js) restyles the figure: fonts, background, baked title/watermark
+    return out;
   };
-  async function toImage(spec, p, fmt, w, hgt, fx) { // renders offscreen so export size/palette do not depend on the card
+  async function toImage(spec, p, fmt, w, hgt) { // renders offscreen so export size/palette do not depend on the card
     const d = h('div', { style: `position:fixed;left:-99999px;top:0;width:${w}px;height:${hgt}px` }); document.body.append(d);
-    try { const f = figure(spec, p, [w, hgt], false, fx); await Plotly.newPlot(d, f.data, f.layout, { staticPlot: true }); return await Plotly.toImage(d, { format: fmt, width: w, height: hgt }); } finally { Plotly.purge(d); d.remove(); }
+    try { const f = figure(spec, p, [w, hgt], false); await Plotly.newPlot(d, f.data, f.layout, { staticPlot: true }); return await Plotly.toImage(d, { format: fmt, width: w, height: hgt }); } finally { Plotly.purge(d); d.remove(); }
   }
   const dataURLBlob = (u) => fetch(u).then((r) => r.blob());
 
@@ -97,7 +96,7 @@ export function mount(container, deps) {
       const ac = new AbortController(), view = { log: false, slider: false }; let spec, ro, io, narrow = false, key = null;
       const isTS = () => spec?.layout?.xaxis?.type === 'date' || spec?.data?.some((t) => typeof t.x?.[0] === 'string' && /^\d{4}-\d\d-\d\d/.test(t.x[0]));
       const draw = () => {
-        narrow = gd.clientWidth < 560; const f = figure(spec, card.fx?.p || 'ch', null, narrow, card.fx);
+        narrow = gd.clientWidth < 560; const f = figure(spec, 'ch', null, narrow);
         if (view.log) f.layout.yaxis = { ...f.layout.yaxis, type: 'log' };
         if (view.slider) f.layout.xaxis = { ...f.layout.xaxis, rangeslider: { visible: true } };
         return Plotly.react(gd, f.data, f.layout, { responsive: false, displaylogo: false, displayModeBar: 'hover', scrollZoom: true });
@@ -135,7 +134,7 @@ export function mount(container, deps) {
       const exp = (name, p, fmt, w, hh, ext) => async () => { try { const u = await toImage(spec, p, fmt, w || gd.clientWidth, hh || gd.clientHeight); save(await dataURLBlob(u), `${slug(it.title)}${name}.${ext || fmt}`); } catch (e) { toast('Export failed: ' + e.message); } };
       const traceCsv = (t, i) => () => { const y = arr(t.y), x = arr(t.x) || (y && y.map((_, k) => k)); if (!y) return toast('This trace has no y data'); save(new Blob([['x,y', ...y.map((v, k) => `${csvCell(String(x[k] ?? ''))},${v ?? ''}`)].join('\n')], { type: 'text/csv' }), `${slug(it.title)}-${slug(t.name || 'trace' + (i + 1))}.csv`); };
       return { tools: [...Object.values(tools), ...(it.opts?.downsampled ? [badge = h('small', { className: 'ck', textContent: `LTTB ${kfmt(it.opts.downsampled[0])}>${kfmt(it.opts.downsampled[1])}`, title: lodKeys.length ? 'Line downsampled with LTTB; zooming re-samples the visible range from the full data (LOD)' : 'Line downsampled with LTTB before display (x was not sorted, so zoom cannot add detail; use max_points=0)' })] : [])],
-        destroy: () => { ac.abort(); lodCtl?.abort(); clearTimeout(lodTimer); io?.disconnect(); ro?.disconnect(); links.get(key)?.delete(gd); window.Plotly && Plotly.purge(gd); }, theme: () => spec && draw().then(() => { lodOn = false; lodNow(); }), spec: () => spec, shot: (fmt, w, hh, x) => toImage(spec, x.p, fmt, w, hh, x),
+        destroy: () => { ac.abort(); lodCtl?.abort(); clearTimeout(lodTimer); io?.disconnect(); ro?.disconnect(); links.get(key)?.delete(gd); window.Plotly && Plotly.purge(gd); }, theme: () => spec && draw().then(() => { lodOn = false; lodNow(); }), spec: () => spec,
         get menu() { return [['download', 'PNG (as shown)', '', exp('', 'ch', 'png')], ['download', 'PNG 4K (3840x2160)', '', exp('-4k', 'ch', 'png', 3840, 2160)], ['download', 'SVG', '', exp('', 'ch', 'svg')],
           ['download', 'PNG light, for print', '', exp('-print', 'chl', 'png', 1600, 900)],
           ['copy', 'Copy image', '', async () => { try { const u = await toImage(spec, 'ch', 'png', gd.clientWidth, gd.clientHeight); await navigator.clipboard.write([new ClipboardItem({ 'image/png': await dataURLBlob(u) })]); toast('Image copied', 'ok'); } catch (e) { toast('Copy failed: ' + e.message); } }],
@@ -332,18 +331,11 @@ export function mount(container, deps) {
     c.api = {};
     try { c.api = R[it.kind]?.(it, body, c) || {}; } catch (e) { body.append(h('p', { className: 'rerr', textContent: `Cannot render ${it.kind}: ${e.message}` })); }
     head.append(...(c.edit ? [ib('pencil', 'Edit chart', { onclick: c.edit })] : []), ...(c.api.tools || []), pin, col, exp, mn);
-    const items = () => [['studio', 'Studio', 'Alt+Shift+S', () => studio(c)], ['pencil', 'Rename card', 'F2', rename], ...(c.edit ? [['pencil', 'Edit chart', '', c.edit]] : []), ...(c.prev ? [['undo', 'Undo chart edit', '', c.undo]] : []), ...(c.api.menu || []), ...(it.opts?.local ? [['trash', 'Remove card', '', () => drop(c)]] : []), null, ['copy', 'Copy item JSON', '', () => copyText(JSON.stringify(it, null, 2))]];
+    const items = () => [['pencil', 'Rename card', 'F2', rename], ...(c.edit ? [['pencil', 'Edit chart', '', c.edit]] : []), ...(c.prev ? [['undo', 'Undo chart edit', '', c.undo]] : []), ...(c.api.menu || []), ...(it.opts?.local ? [['trash', 'Remove card', '', () => drop(c)]] : []), null, ['copy', 'Copy item JSON', '', () => copyText(JSON.stringify(it, null, 2))]];
     c.openMenu = (x, y) => menu(x, y, items());
     mn.onclick = () => { const r = mn.getBoundingClientRect(); c.openMenu(r.right - 190, r.bottom + 2); };
     return c;
   }
-  // ---- Studio mode (P8a, studio.js): a clean stage for recording / export; it re-renders the card through R[kind] with a card.fx look object ----
-  const groups = () => [...new Set(cards.map((c) => tabOf(c.it)))].map((name) => ({ name, cards: cards.filter((c) => tabOf(c.it) === name).map((c, i) => [c.it.opts?.studio?.seq ?? 1e6, i, c]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((e) => e[2]) }));
-  function studio(c) { // no card given = the first card of the current tab
-    c ||= (groups().find((g) => g.name === tab) || groups()[0])?.cards[0]; if (!c) return toast('No result to show yet. Run a script first', 'info');
-    openStudio({ h, ic, C, toast, save, slug, c, groups, mount: (x, host, fx) => { try { return R[x.it.kind]?.(x.it, host, { it: x.it, base: x.base, body: host, key: 'studio', fx, openMenu() {} }) || {}; } catch (e) { host.append(h('p', { className: 'rerr', textContent: e.message })); return {}; } } });
-  }
-  if (deps.studioBtn) deps.studioBtn.onclick = () => studio();
   function replace(c, nit, prev) { // Edit chart / undo: rebuild the card in place (same slot, tab, pin, title and height prefs); `prev` = the single item Undo returns to
     const i = cards.indexOf(c); if (i < 0) return; const nc = card(nit); nc.prev = prev; c.api.destroy?.(); c.el.replaceWith(nc.el); if (c.el.classList.contains('collapsed')) nc.el.classList.add('collapsed');
     cards[i] = nc; render(); nc.el.querySelector('.ct')?.focus(); live.textContent = `${nc.label || nc.it.kind}: ${prev ? 'chart updated' : 'chart edit undone'}`;
@@ -440,7 +432,7 @@ function show(){secs.forEach((s,i)=>{s.hidden=D[i].tab!==cur});nav.replaceChildr
     add: (it) => { if (viewRun === liveRun) add(it); }, clear: () => { if (viewRun === liveRun) clear(); },
     runStarted(id, path) { liveRun = viewRun = id; runPath = path || ''; clear(); refreshRuns().then(() => { if (deps.runsel) deps.runsel.value = id; }); },
     follow: async (id, path) => { liveRun = id; await load(id); await refreshRuns(); }, // pop-out opened mid-run: load what exists, then keep receiving live items
-    studio: () => studio(), runEnded: refreshRuns, theme: () => cards.forEach((c) => c.api.theme?.()), refreshRuns, restore,
+    runEnded: refreshRuns, theme: () => cards.forEach((c) => c.api.theme?.()), refreshRuns, restore,
     destroy() { cards.forEach((c) => c.api.destroy?.()); rv.remove(); },
   };
 }

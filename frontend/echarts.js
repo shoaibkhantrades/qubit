@@ -37,22 +37,22 @@ export const loadLib = () => (window.echarts ? Promise.resolve() : (loading ||= 
 // env = { h, ic, C, palette(p) -> {bg,grid,text,way}, J(path, signal), save(blob, name), slug, toast, copyText } from results.js; returns the renderer (it, body, card) => api
 export function echartsRenderer({ h, ic, C, palette, J, save, slug, toast, copyText }) {
   const read = (p) => (n) => C(MAP[p][n]), reg = (p) => { echarts.registerTheme('qubit-' + p, themeOf(palette(p), C)); return 'qubit-' + p; };
-  const prep = (option, p, fx) => { // the ONE place an option becomes what ECharts draws (card, theme toggle, exports, report)
-    const o = scrub(paint(structuredClone(option), read(p))); o.series = [].concat(o.series || []); o.tooltip = { confine: true, ...o.tooltip }; fx?.opt(o); // Studio mode: look + baked title/watermark, applied AFTER scrub (it is our own text-only graphic)
+  const prep = (option, p) => { // the ONE place an option becomes what ECharts draws (card, theme toggle, exports, report)
+    const o = scrub(paint(structuredClone(option), read(p))); o.series = [].concat(o.series || []); o.tooltip = { confine: true, ...o.tooltip };
     if (o.animation == null) o.animation = o.series.reduce((n, s) => n + (s.data?.length || 0) + (s.links?.length || 0), 0) < 3000;
     return o;
   };
-  async function image(option, p, fmt, w, hh, ratio = 1, fx) { // offscreen instance, so size and palette never depend on the card; svg = the SVG renderer; force layouts settle synchronously
+  async function image(option, p, fmt, w, hh, ratio = 1) { // offscreen instance, so size and palette never depend on the card; svg = the SVG renderer; force layouts settle synchronously
     await loadLib(); const d = h('div', { style: `position:fixed;left:-99999px;top:0;width:${w}px;height:${hh}px` }); document.body.append(d);
-    const sc = fx ? fx.s(w) : 1, c = echarts.init(d, reg(p), { renderer: fmt === 'svg' ? 'svg' : 'canvas', width: w / sc, height: hh / sc }); // Studio: the virtual canvas is 1280/k px wide, pixelRatio scales it up
-    try { const o = prep(option, p, fx); o.animation = false; o.series.forEach((s) => { if (s.force) s.force = { ...s.force, layoutAnimation: false }; }); c.setOption(o, true); return c.getDataURL({ type: fmt, pixelRatio: ratio * sc, backgroundColor: fx ? fx.bgc() : palette(p).bg }); } finally { c.dispose(); d.remove(); }
+    const c = echarts.init(d, reg(p), { renderer: fmt === 'svg' ? 'svg' : 'canvas', width: w, height: hh });
+    try { const o = prep(option, p); o.animation = false; o.series.forEach((s) => { if (s.force) s.force = { ...s.force, layoutAnimation: false }; }); c.setOption(o, true); return c.getDataURL({ type: fmt, pixelRatio: ratio, backgroundColor: palette(p).bg }); } finally { c.dispose(); d.remove(); }
   }
   const blobOf = (u) => fetch(u).then((r) => r.blob());
   return (it, body, card) => {
     const gd = h('div', { className: 'rplot', tabIndex: 0, role: 'img', ariaLabel: `${it.title || 'Chart'}. Press M for the menu, R to reset the view.` }); body.append(gd);
     const ac = new AbortController(); let option, chart, ro, io;
     const get = async () => (option ||= it.option || await J(`${card.base}/item/${it.n}/data`, ac.signal));
-    const draw = () => { chart?.dispose(); const p = card.fx?.p || 'ch'; chart = echarts.init(gd, reg(p), { renderer: 'canvas' }); chart.setOption(prep(option, p, card.fx), true); };
+    const draw = () => { chart?.dispose(); chart = echarts.init(gd, reg('ch'), { renderer: 'canvas' }); chart.setOption(prep(option, 'ch'), true); };
     const boot = async () => { try { await loadLib(); await get(); draw(); ro = new ResizeObserver(() => gd.clientWidth && chart?.resize()); ro.observe(gd); } catch (e) { if (e.name !== 'AbortError') body.append(h('p', { className: 'rerr', textContent: e.message })); } };
     if ('IntersectionObserver' in window) { io = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) { io.disconnect(); boot(); } }); io.observe(body); } else boot(); // lazy: hidden tabs / off-screen cards cost nothing
     const reset = () => option && draw(), samp = it.opts?.sampled;
@@ -62,7 +62,6 @@ export function echartsRenderer({ h, ic, C, palette, J, save, slug, toast, copyT
     const exp = (name, p, fmt, w, hh, ratio) => async () => { try { await get(); save(await blobOf(await image(option, p, fmt, w || gd.clientWidth, hh || gd.clientHeight, ratio)), `${slug(it.title)}${name}.${fmt}`); } catch (e) { toast('Export failed: ' + e.message); } };
     return { tools: [bReset, ...(Array.isArray(samp) ? [h('small', { className: 'ck', textContent: `sampled ${samp[0].toLocaleString()}>${samp[1].toLocaleString()}`, title: 'The input was reduced to stay readable (max_nodes cap or row sampling)' })] : [])],
       destroy: () => { ac.abort(); io?.disconnect(); ro?.disconnect(); chart?.dispose(); }, theme: () => chart && option && draw(), spec: () => option,
-      shot: async (fmt, w, hh, x, ratio = 1) => { await get(); return image(option, x.p, fmt, w, hh, ratio, x); },
       png: async (p, w, hh, ratio) => { await get(); return image(option, p, 'png', w, hh, ratio); }, // report export: light palette, static image (force layouts are not reproducible, so a report keeps the picture)
       menu: [['download', 'PNG (as shown)', '', exp('', 'ch', 'png', 0, 0, 2)], ['download', 'PNG 4K (3840x2160)', '', exp('-4k', 'ch', 'png', 3840, 2160, 1)], ['download', 'SVG', '', exp('', 'ch', 'svg', 0, 0, 1)], ['download', 'PNG light, for print', '', exp('-print', 'chl', 'png', 1600, 900, 1)],
         ['copy', 'Copy image', '', async () => { try { await get(); await navigator.clipboard.write([new ClipboardItem({ 'image/png': await blobOf(await image(option, 'ch', 'png', gd.clientWidth, gd.clientHeight, 2)) })]); toast('Image copied', 'ok'); } catch (e) { toast('Copy failed: ' + e.message); } }],

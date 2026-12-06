@@ -47,6 +47,14 @@ def test_html_image_clear_and_bad_kind(rd):
         qb.show("x", kind="nope")
 
 
+def test_removed_studio_argument_fails_loudly():
+    for fn in (qb.show, qb.plot, qb.metrics, qb.text):
+        with pytest.raises(TypeError, match="studio"):
+            fn({"a": 1}, studio={"title": "x"})
+    with pytest.raises(ValueError, match="studio"):
+        qb.chart("bar", {"x": ["a", "b"], "y": [1, 2]}, x="x", y="y", studio={"title": "x"})
+
+
 def test_stdout_fallback(monkeypatch, capsys):
     monkeypatch.delenv("QB_RUN_DIR", raising=False)
     qb.show("plain", title="T"), qb.show({"k": 1}), qb.plot({"data": []}, title="p")

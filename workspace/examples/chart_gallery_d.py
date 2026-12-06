@@ -25,6 +25,6 @@ qb.text("Visual checklist (dark and light theme):\n"
         "Maps\n 8. [ ] choropleth: countries coloured, badge 'N unmatched' (the sample contains 'Narnia' on purpose), hover the badge lists names, orthographic shows a globe, mercator has no Antarctica\n"
         " 9. [ ] cartogram: circles near their countries, no overlap, area = value\n10. [ ] proportional_symbol: circles at cities, colour legend\n11. [ ] geo_scatter: points, hover shows the nearest point's label\n"
         "12. [ ] dot_density: dots only inside the countries, '1 dot = N' note\n13. [ ] flow_map: arcs follow great circles, wider = more\n14. [ ] isopleth: smooth bands clipped to the map outline, note says IDW\n"
-        "15. [ ] card menu: PNG, PNG 4K, SVG, PNG light for print, Copy image; the SVG opens in a browser (brand fonts are not embedded)\n16. [ ] theme toggle, resize, fullscreen, pop-out and Studio all redraw without a blank card\n17. [ ] Export run as HTML report: d3 cards appear as static light images",
+        "15. [ ] card menu: PNG, PNG 4K, SVG, PNG light for print, Copy image; the SVG opens in a browser (brand fonts are not embedded)\n16. [ ] theme toggle, resize, fullscreen and pop-out all redraw without a blank card\n17. [ ] Export run as HTML report: d3 cards appear as static light images",
         title="P8b checklist", tab="Maps", id="gal_d_check")
 print(f"{len(d3s)} D3 types shown; samples are synthetic.")

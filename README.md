@@ -41,7 +41,6 @@ If PowerShell blocks the script: `powershell -ExecutionPolicy Bypass -File .\ins
 - **Performance**: numba sweep engine for 100k+ variants, resumable result store, replay of any variant.
 - **Verify**: `qb.verify` (Deflated Sharpe, PBO, random-timing nulls, Monte Carlo, walk-forward, FDR, SPA) with a plain verdict and reasons.
 - **Charts**: `qb.chart(type, df, ...)`, 120+ types (Plotly, ECharts, D3, maps), editable in the Output panel.
-- **Studio mode**: clean 16:9, 9:16, 1:1, 4:3 views to export PNG/SVG.
 - **Session**: `# %%` cells with variables kept between runs, Ruff diagnostics/format, Jedi completion, a real terminal.
 
 ## Quick tour

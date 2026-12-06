@@ -32,6 +32,7 @@ const dlg = $('#dlg'), ctx = $('#ctx');
 const LK = 'qubit.layout.v3', VARS = { '--explorer-w': '240px', '--results-w': '380px', '--bottom-h': '260px' };
 const read = (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } };
 const stored = read(LK) || read('qubit.layout.v2') || {}; // v2 held sizes only
+try { localStorage.removeItem('qubit.studio'); } catch { /* storage blocked */ } // Studio mode was removed: drop its saved settings (safe to delete this line after a few releases)
 const PN = { explorer: { v: '--explorer-w', el: '#explorer', label: 'Explorer', key: 'Mod+B' }, bottom: { v: '--bottom-h', el: '#bottom', label: 'panel', key: 'Mod+J' }, results: { v: '--results-w', el: '#results', label: 'Output', key: 'Mod+Alt+B' } };
 const off = new Set((Array.isArray(stored.off) ? stored.off : []).filter((k) => PN[k])); // collapsed panels
 for (const [k, v] of Object.entries(VARS)) root.style.setProperty(k, /^\d+(\.\d+)?px$/.test(stored[k]) ? stored[k] : v);
@@ -178,7 +179,7 @@ addEventListener('keydown', (e) => { // global shortcuts: capture phase, so Mona
   const is = (code, ch) => e.code === code || k === ch; // e.code is layout-independent; e.key fallback covers odd layouts
   const act = mod && k === 's' ? saveActive : mod && !e.shiftKey && e.key === 'Enter' ? runCurrent : mod && e.key === '.' ? stopRun
     : mod && !e.shiftKey && !e.altKey && is('KeyB', 'b') ? () => togglePanel('explorer') : mod && !e.shiftKey && !e.altKey && is('KeyJ', 'j') ? () => togglePanel('bottom') : mod && !e.shiftKey && e.altKey && is('KeyB', 'b') ? () => togglePanel('results')
-    : alt && e.shiftKey && is('KeyS', 's') ? () => results?.studio() : alt && is('KeyN', 'n') ? create(e.shiftKey) : alt && is('KeyW', 'w') ? () => closeTab(active) : null;
+    : alt && is('KeyN', 'n') ? create(e.shiftKey) : alt && is('KeyW', 'w') ? () => closeTab(active) : null;
   if (act) { e.preventDefault(); e.stopPropagation(); act(); }
 }, true);
 
@@ -471,7 +472,7 @@ for (const t of ['dragover', 'drop']) addEventListener(t, (e) => { // a file dra
 $('#new-file').onclick = create(false); $('#new-dir').onclick = create(true); $('#refresh').onclick = () => loadTree(); $('#collapse').onclick = collapseAll;
 
 // ---- results viewer (frontend/results.js) ----
-results = mount($('#results-body'), { token: TOKEN, C, ic, menu, toast, ask, runsel: $('#runsel'), colsBtn: $('#cols'), moreBtn: $('#rmore'), studioBtn: $('#studio') });
+results = mount($('#results-body'), { token: TOKEN, C, ic, menu, toast, ask, runsel: $('#runsel'), colsBtn: $('#cols'), moreBtn: $('#rmore') });
 results.restore().catch(() => {}); // reload: show the newest run again
 // ---- run / stop over WebSocket ----
 const LABEL = { idle: 'Idle', running: 'Running', ok: 'Finished', fail: 'Failed', stopped: 'Stopped', offline: 'Disconnected' };

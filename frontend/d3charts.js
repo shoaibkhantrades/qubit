@@ -181,9 +181,9 @@ Object.assign(REC, MAPS);
 // ---- scene: payload + palette -> svg (also used offscreen for exports) ----
 export async function scene(d3, svgNode, pay, w, h, p, env, tipFn) {
   if (!RECIPES.includes(pay?.recipe)) throw new Error(`unknown d3 recipe ${JSON.stringify(pay?.recipe)}`); // whitelist, defence in depth (qb.show checks too)
-  const { C, palette, fx } = env, pal = palette(p), read = (n) => C(MAP[p][n]), c = (n) => resolve('@' + n, read), s = d3.select(svgNode), way = [c('accent'), c('amber'), c('violet'), C(`${p}-cb1`), C(`${p}-cb2`), c('gain'), c('loss')];
+  const { C, palette } = env, pal = palette(p), read = (n) => C(MAP[p][n]), c = (n) => resolve('@' + n, read), s = d3.select(svgNode), way = [c('accent'), c('amber'), c('violet'), C(`${p}-cb1`), C(`${p}-cb2`), c('gain'), c('loss')];
   s.attr('viewBox', `0 0 ${w} ${h}`).attr('width', w).attr('height', h).attr('xmlns', 'http://www.w3.org/2000/svg').selectAll('*').remove();
-  s.append('rect').attr('width', w).attr('height', h).attr('fill', fx?.bgc ? fx.bgc() : pal.bg);
+  s.append('rect').attr('width', w).attr('height', h).attr('fill', pal.bg);
   const S = { seq: [c('grid'), c('accent')], amber: [c('grid'), c('amber')], violet: [c('grid'), c('violet')], div: [C(`${p}-cb1`), c('grid'), C(`${p}-cb2`)] };
   const X = { d3, s, w, h, data: pay.data, opts: pay.opts || {}, note: pay.note, pal, c, font: { ui: C('ui'), mono: C('mono') }, miss: [], cat: (i) => way[Math.abs(i | 0) % way.length],
     scheme(ext) { const k = this.opts.scheme || 'seq', cols = S[k] || S.seq, lo = ext[0], hi = ext[1] > ext[0] ? ext[1] : ext[0] + 1; if (k !== 'div') return d3.scaleSequential([lo, hi], d3.interpolateRgbBasis(cols)); const m = lo < 0 && hi > 0 ? 0 : (lo + hi) / 2; return d3.scaleDiverging([lo, m, hi], d3.interpolateRgbBasis(cols)); },
@@ -196,17 +196,12 @@ export async function scene(d3, svgNode, pay, w, h, p, env, tipFn) {
 
 export function d3Renderer({ h, ic, C, palette, J, save, slug, toast, copyText }) {
   const blobOf = (u) => fetch(u).then((r) => r.blob());
-  async function svgText(pay, p, w, hh, fx) { // offscreen svg string: exports never depend on the card size or the live theme
-    const d3 = await lib('d3'), n = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), sc = fx ? fx.s(w) : 1, vw = w / sc, vh = hh / sc, X = await scene(d3, n, pay, vw, vh, p, { C, palette, fx }); // Studio: a virtual canvas 1280/k px wide, scaled up like the ECharts renderer
-    if (fx?.bake) bake(d3, n, fx, vw, vh, C); if (fx) { n.setAttribute('width', w); n.setAttribute('height', hh); }
+  async function svgText(pay, p, w, hh) { // offscreen svg string: exports never depend on the card size or the live theme
+    const d3 = await lib('d3'), n = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), X = await scene(d3, n, pay, w, hh, p, { C, palette });
     return { text: new XMLSerializer().serializeToString(n), miss: X.miss };
   }
-  function bake(d3, n, fx, w, hh, C) { // Studio export: title, subtitle, note and watermark as svg text (so SVG keeps them)
-    const s = d3.select(n), pal = fx.pal(), t = (x, y, txt, size, col, a = 'start') => txt && s.append('text').attr('x', x).attr('y', y).attr('text-anchor', a).attr('font-size', size).attr('fill', col).attr('font-family', C('head')).text(txt);
-    t(28, 44, fx.title, 28, pal.fg); t(28, 70, fx.sub, 15, pal.text); t(28, hh - 14, fx.note, 13, pal.text); const r = fx.pos[1] === 'r'; t(r ? w - 24 : 24, fx.pos[0] === 't' ? 22 : hh - 14, fx.wm, 13, pal.text, r ? 'end' : 'start');
-  }
-  async function image(pay, p, fmt, w, hh, ratio = 1, fx) {
-    const { text } = await svgText(pay, p, w, hh, fx), url = URL.createObjectURL(new Blob([text], { type: 'image/svg+xml' }));
+  async function image(pay, p, fmt, w, hh, ratio = 1) {
+    const { text } = await svgText(pay, p, w, hh), url = URL.createObjectURL(new Blob([text], { type: 'image/svg+xml' }));
     if (fmt === 'svg') return url;
     try { const im = new Image(); im.src = url; await im.decode(); const cv = document.createElement('canvas'); cv.width = Math.round(w * ratio); cv.height = Math.round(hh * ratio); cv.getContext('2d').drawImage(im, 0, 0, cv.width, cv.height); return cv.toDataURL('image/png'); } finally { URL.revokeObjectURL(url); }
   }
@@ -215,7 +210,7 @@ export function d3Renderer({ h, ic, C, palette, J, save, slug, toast, copyText }
     body.append(gd, tip); const ac = new AbortController(); let pay, ro, io, raf, d3, gen = 0; const mk = () => { const n = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); n.setAttribute('style', 'display:block;width:100%;height:100%'); return n; }; let svg = mk(); gd.append(svg);
     const tipFn = (e, t) => { if (!e || !t) return void (tip.style.display = 'none'); const r = body.getBoundingClientRect(); tip.textContent = t; tip.style.display = 'block'; tip.style.left = Math.min(e.clientX - r.left + 12, r.width - 140) + 'px'; tip.style.top = Math.max(0, e.clientY - r.top + 12) + 'px'; };
     const badge = (txt, title) => h('small', { className: 'ck', textContent: txt, title }), un = h('small', { className: 'ck', hidden: true, style: 'color:var(--amber)' }), tools = [un];
-    const draw = async () => { if (!pay || !gd.clientWidth) return; const w = gd.clientWidth, hh = gd.clientHeight, pp = (card.fx?.p || 'ch'), me = ++gen, n = mk(); try { const X = await scene(d3, n, pay, w, hh, pp, { C, palette, fx: card.fx }, tipFn); if (me !== gen) return; svg.replaceWith(n); svg = n; un.hidden = !X.unmatched; un.textContent = `${X.unmatched} unmatched`; un.title = X.miss.join('\n') || ''; gd.querySelectorAll('.rerr').forEach((x) => x.remove()); } catch (e) { gd.append(h('p', { className: 'rerr', textContent: e.message })); } };
+    const draw = async () => { if (!pay || !gd.clientWidth) return; const w = gd.clientWidth, hh = gd.clientHeight, pp = 'ch', me = ++gen, n = mk(); try { const X = await scene(d3, n, pay, w, hh, pp, { C, palette }, tipFn); if (me !== gen) return; svg.replaceWith(n); svg = n; un.hidden = !X.unmatched; un.textContent = `${X.unmatched} unmatched`; un.title = X.miss.join('\n') || ''; gd.querySelectorAll('.rerr').forEach((x) => x.remove()); } catch (e) { gd.append(h('p', { className: 'rerr', textContent: e.message })); } };
     const later = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(draw); };
     const boot = async () => { try { d3 = await lib('d3'); pay = it.payload || await J(`${card.base}/item/${it.n}/data`, ac.signal); ro = new ResizeObserver(later); ro.observe(gd); await draw(); } catch (e) { if (e.name !== 'AbortError') body.append(h('p', { className: 'rerr', textContent: e.message })); } };
     if ('IntersectionObserver' in window) { io = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) { io.disconnect(); boot(); } }); io.observe(body); } else boot();
@@ -225,7 +220,7 @@ export function d3Renderer({ h, ic, C, palette, J, save, slug, toast, copyText }
     const exp = (name, p, fmt, w, hh, ratio) => async () => { try { await get(); save(await blobOf(await image(pay, p, fmt, w || gd.clientWidth, hh || gd.clientHeight, ratio)), `${slug(it.title)}${name}.${fmt}`); } catch (e) { toast('Export failed: ' + e.message); } };
     return { tools: [h('button', { className: 'ib', ariaLabel: 'Redraw (R)', title: 'Redraw (R)', onclick: later }, ic('refresh')), ...tools],
       destroy: () => { ac.abort(); io?.disconnect(); ro?.disconnect(); cancelAnimationFrame(raf); }, theme: later, spec: () => pay,
-      shot: async (fmt, w, hh, x, ratio = 1) => { await get(); return image(pay, x.p, fmt, w, hh, ratio, x); }, png: async (p, w, hh, ratio) => { await get(); return image(pay, p, 'png', w, hh, ratio); },
+      png: async (p, w, hh, ratio) => { await get(); return image(pay, p, 'png', w, hh, ratio); },
       menu: [['download', 'PNG (as shown)', '', exp('', 'ch', 'png', 0, 0, 2)], ['download', 'PNG 4K (3840x2160)', '', exp('-4k', 'ch', 'png', 3840, 2160, 1)], ['download', 'SVG', '', exp('', 'ch', 'svg', 0, 0, 1)], ['download', 'PNG light, for print', '', exp('-print', 'chl', 'png', 1600, 900, 1)],
         ['copy', 'Copy image', '', async () => { try { await get(); await navigator.clipboard.write([new ClipboardItem({ 'image/png': await blobOf(await image(pay, 'ch', 'png', gd.clientWidth, gd.clientHeight, 2)) })]); toast('Image copied', 'ok'); } catch (e) { toast('Copy failed: ' + e.message); } }],
         ['copy', 'Copy data JSON', '', async () => { await get(); copyText(JSON.stringify(pay)); }]] };

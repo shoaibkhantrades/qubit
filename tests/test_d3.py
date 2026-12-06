@@ -115,7 +115,7 @@ def test_every_d3_type_has_sample_and_valid_payload():
 def test_chernoff_limits():
     df = pl.DataFrame({"id": list("abc"), "x": [1.0, 2, 3]})
     with pytest.raises(ValueError):
-        ch.spec("chernoff", df, id="id", cols=["x"])  # needs 2..10 columns
+        ch.spec("chernoff", df, label="id", cols=["x"])  # needs 2..10 columns
 
 
 def test_catalog_status_and_aliases():

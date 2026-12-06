@@ -182,24 +182,6 @@ def _emit(item: dict) -> int:
     return n
 
 
-_STUDIO = {"title": 200, "subtitle": 300, "note": 300}  # Studio mode presets (opts.studio): text keys and their max length
-
-
-def studio_opts(s) -> dict:
-    """Validate `studio=dict(title=, subtitle=, note=, seq=)`: unknown keys raise, text is length-capped, seq (int >= 0) orders the card in Studio navigation."""
-    if not isinstance(s, dict):
-        raise ValueError("studio must be a dict, e.g. studio=dict(title='...', subtitle='...', note='...')")
-    bad = set(s) - set(_STUDIO) - {"seq"}
-    if bad:
-        raise ValueError(f"studio: unknown key(s) {sorted(bad)}; allowed: {sorted(set(_STUDIO) | {'seq'})}")
-    out = {k: str(s[k])[:n] for k, n in _STUDIO.items() if s.get(k) is not None}
-    if s.get("seq") is not None:
-        if isinstance(s["seq"], bool) or not isinstance(s["seq"], int) or not 0 <= s["seq"] <= 10_000:
-            raise ValueError("studio.seq must be an int between 0 and 10000")
-        out["seq"] = s["seq"]
-    return out
-
-
 def _item(kind, title, tab, id, opts, **extra) -> dict:
     it = {"n": next(_n), "kind": kind, **extra}
     for k, v in (("title", title), ("tab", tab), ("id", id)):
@@ -315,12 +297,10 @@ def detect(obj) -> str:
 
 def show(obj, title=None, tab=None, id=None, kind=None, **opts):
     """Display obj in the Output panel (stdout when run outside Qubit). Same `id` replaces the earlier item."""
+    if "studio" in opts:
+        raise TypeError("qb.show(studio=...) was removed (Studio mode no longer exists): delete the studio= argument")
     if kind is None and hasattr(obj, "__qb_show__"):  # Result objects (qb.perf, qb.backtest, ...) show their own views
         return obj.__qb_show__(title, tab, id, **opts)
-    if opts.get("studio") is not None:
-        opts["studio"] = studio_opts(opts["studio"])
-    else:
-        opts.pop("studio", None)
     src = opts.pop("_src", None)  # qb.chart(editable=True): source columns stored next to the plot for "Edit chart"
     kind = kind or detect(obj)
     if kind not in KINDS:

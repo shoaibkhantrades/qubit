@@ -125,7 +125,7 @@ def test_04_chart_galleries(ui, script):
             total += 1
             label = c.get_attribute("aria-label") or f"card {i}"
             try:
-                p.wait_for_function("(el) => !!el.querySelector('.js-plotly-plot, canvas, svg.main-svg, .rplot svg path, .rerr')", arg=c.element_handle(), timeout=15_000)
+                p.wait_for_function("(el) => !!el.querySelector('.js-plotly-plot, canvas, svg.main-svg, .rplot svg :is(path,circle,text,rect,line), .rerr')", arg=c.element_handle(), timeout=15_000)
             except Exception:
                 bad.append(f"{label}: never rendered")
                 continue
@@ -292,53 +292,3 @@ def test_11_sweep_views(ui):
     p.locator(".rtabs .rtab", has_text="Top").click()
     expect(p.locator(".card.k-table:not([hidden])").first).to_be_visible()
     ui.shot("sweep-top")
-
-
-STUDIO = """import qb
-qb.plot({"data": [{"type": "scatter", "mode": "lines", "x": list(range(40)), "y": [i * i % 17 for i in range(40)]}], "layout": {}},
-        title="Alpha plot", tab="Studio", id="a", studio=dict(title="Alpha title", subtitle="40 bars", note="synthetic"))
-qb.metrics({"sharpe": 1.5, "trades": 40}, title="Beta metrics", tab="Studio", id="b", studio=dict(title="Beta title"))
-"""
-
-
-def test_12_studio(ui):
-    """P8a: open from the header button, edit + persist the title, arrow navigation, Esc, export 4K PNG size, metrics export message."""
-    p = ui.page
-    ui.put("_e2e_studio.py", STUDIO)
-    ui.open("_e2e_studio.py")
-    ui.run()
-    ui.finished()
-    p.click("#studio")
-    dlg = p.locator("dialog.stu")
-    expect(dlg).to_be_visible()
-    expect(dlg.locator(".stu-t")).to_have_text("Alpha title")
-    expect(dlg.locator(".stu-s")).to_have_text("40 bars")
-    ui.shot("studio-alpha")
-    dlg.locator(".stu-t").click()
-    p.keyboard.press("End")
-    p.keyboard.type(" v2")
-    p.keyboard.press("Escape")  # leaves the field only
-    expect(dlg).to_be_visible()
-    with p.expect_download(timeout=60_000) as dl:
-        dlg.get_by_label("Export image").select_option("4k")
-    path = dl.value.path()
-    head = open(path, "rb").read(24)
-    assert head[:8] == b"\x89PNG\r\n\x1a\n" and int.from_bytes(head[16:20], "big") == 3840 and int.from_bytes(head[20:24], "big") == 2160
-    dlg.get_by_label("Aspect ratio").select_option("9:16")
-    with p.expect_download(timeout=60_000) as dl:
-        dlg.get_by_label("Export image").select_option("png")
-    head = open(dl.value.path(), "rb").read(24)
-    assert (int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")) == (1080, 1920)
-    dlg.focus()
-    p.keyboard.press("ArrowRight")
-    expect(dlg.locator(".stu-t")).to_have_text("Beta title")
-    dlg.get_by_label("Export image").select_option("svg")
-    expect(dlg.locator(".toast").last).to_contain_text("record the screen")  # tables and metrics: clear message, no file
-    dlg.focus()
-    p.keyboard.press("ArrowLeft")
-    expect(dlg.locator(".stu-t")).to_have_text("Alpha title v2")
-    p.keyboard.press("Escape")
-    expect(dlg).to_have_count(0)
-    p.keyboard.press("Alt+Shift+S")  # shortcut reopens it on the current tab's first card; the edited title persisted
-    expect(p.locator("dialog.stu .stu-t")).to_have_text("Alpha title v2")
-    p.keyboard.press("Escape")

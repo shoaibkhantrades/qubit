@@ -3,6 +3,27 @@
 All notable changes. Versions follow [semver](https://semver.org); the version lives in `pyproject.toml` only
 (`qubit version` prints it, the git tag is `v<version>`).
 
+## [Unreleased]
+
+### Removed
+
+- **Studio mode** (the P8a recording stage: `frontend/studio.js`, the card menu entry, the `#studio` header button, the
+  Alt+Shift+S shortcut, the `studio=` argument of `qb.show` and friends). Why: it was built for YouTube-style recording,
+  which this research tool does not need; it cost a modal stage, ~130 lines of look code threaded through the Plotly,
+  ECharts and D3 renderers, and an e2e test (the 4K export) that timed out. Card export (PNG, PNG 4K, SVG, PNG light for
+  print, copy image), pop-out, the HTML report and themes are unchanged.
+- **Breaking for old scripts**: `qb.show(..., studio=...)` (and `qb.plot/table/metrics/text/html/image/echarts`) now raise
+  `TypeError`, and `qb.chart(..., studio=...)` raises `ValueError` (unknown argument). Nothing is silently ignored:
+  delete the `studio=` argument from your scripts.
+- The browser forgets the saved Studio settings (localStorage key `qubit.studio`) on the next page load.
+
+### Fixed
+
+- `qb.chart("chernoff", ...)`: the row-name role is now `label` (was `id`, which collided with the card `id=` argument, so the
+  chart could not be called through `qb.chart` and `chart_gallery_d.py` crashed). Migrate: `id="name"` -> `label="name"`.
+- The e2e chart-gallery render check now accepts `circle`, `text`, `rect` and `line` marks, not only `path`, so D3 charts
+  that draw circles or words (circle packing, word cloud) are checked correctly.
+
 ## [1.0.0] - 2026-12-06
 
 First public release. A local, free, open-source quant research environment for Windows, macOS and Linux.
