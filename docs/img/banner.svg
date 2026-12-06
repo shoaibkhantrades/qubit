@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 320" width="1280" height="320" role="img" aria-labelledby="t d">
+  <title id="t">Qubit</title>
+  <desc id="d">Qubit: a local, free, open-source quant research environment.</desc>
+  <defs>
+    <linearGradient id="q" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#00C2FF"/><stop offset="1" stop-color="#9B7DFF"/></linearGradient>
+    <linearGradient id="strip" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#00C2FF"/><stop offset="1" stop-color="#9B7DFF"/></linearGradient>
+    <linearGradient id="fade" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#00C2FF" stop-opacity="0"/><stop offset=".5" stop-color="#00C2FF" stop-opacity=".35"/><stop offset="1" stop-color="#9B7DFF" stop-opacity="0"/></linearGradient>
+    <clipPath id="card"><rect width="1280" height="320" rx="16"/></clipPath>
+  </defs>
+  <g clip-path="url(#card)" font-family="'Space Grotesk','Segoe UI',system-ui,-apple-system,'Helvetica Neue',Arial,sans-serif">
+    <rect width="1280" height="320" fill="#0A0F1C"/>
+    <rect x="0" y="0" width="1280" height="320" fill="#131B2E" opacity=".55"/>
+    <!-- decorative grid and curve (not data) -->
+    <g stroke="#2E3C5E" stroke-width="1" opacity=".35">
+      <path d="M0 64H1280M0 128H1280M0 192H1280M0 256H1280"/>
+      <path d="M160 0V320M320 0V320M480 0V320M640 0V320M800 0V320M960 0V320M1120 0V320"/>
+    </g>
+    <path d="M0 250C120 240 180 200 280 214S430 262 540 226 700 120 820 150 1000 230 1120 176 1230 120 1280 110" fill="none" stroke="url(#fade)" stroke-width="3"/>
+    <text x="640" y="148" text-anchor="middle" font-size="104" font-weight="700" letter-spacing="-2" fill="#E8EDF5"><tspan fill="url(#q)">Q</tspan>ubit</text>
+    <text x="640" y="206" text-anchor="middle" font-size="27" font-weight="500" fill="#E8EDF5">Local quant research: write Python, press Run, check if the edge is real.</text>
+    <text x="640" y="248" text-anchor="middle" font-size="18" fill="#8A97AD" letter-spacing=".5">Free and open source  ·  Windows, macOS, Linux  ·  runs on your machine</text>
+    <rect x="0" y="314" width="1280" height="6" fill="url(#strip)"/>
+  </g>
+</svg>

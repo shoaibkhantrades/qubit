@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions and ideas
+    url: https://github.com/shoaibkhantrades/qubit/discussions
+    about: Ask how to do something, or share a research workflow.
+  - name: Report a security problem (private)
+    url: https://github.com/shoaibkhantrades/qubit/security/advisories/new
+    about: See SECURITY.md. Please do not open a public issue.

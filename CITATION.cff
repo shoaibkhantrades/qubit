@@ -1,0 +1,16 @@
+cff-version: 1.2.0
+message: "If you use Qubit in your work, please cite it as below."
+title: "Qubit: a local quant research environment"
+type: software
+authors:
+  - given-names: Shoaib
+    family-names: Khan
+repository-code: "https://github.com/shoaibkhantrades/qubit"
+url: "https://github.com/shoaibkhantrades/qubit"
+license: MIT
+abstract: "A local, free, open-source quant research environment: a browser code editor and the qb Python library for crypto market data, research functions, charts, parameter sweeps and edge verification."
+keywords:
+  - quantitative finance
+  - backtesting
+  - research
+  - python

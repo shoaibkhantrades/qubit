@@ -5,6 +5,12 @@ All notable changes. Versions follow [semver](https://semver.org); the version l
 
 ## [Unreleased]
 
+### Added
+
+- **GitHub polish.** New README (banner, badges, install, tour, feature grid, gallery, FAQ, limitations), `docs/img/banner.svg`, `docs/README.md`,
+  `tools/screenshots.py` (real UI screenshots from synthetic data + the social preview), issue forms, PR template, `CONTRIBUTING.md`,
+  `CITATION.cff` and Dependabot config. `tests/test_release.py` checks README links, images, banner and CI badge.
+
 ## [1.0.1] - 2026-12-06
 
 ### Added

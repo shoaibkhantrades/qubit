@@ -334,7 +334,7 @@ Browser UI (Monaco + xterm console + Results panel) <-WebSocket-> FastAPI server
 ## Folders
 
 ```
-scripts/  get-qubit.sh get-qubit.ps1 (release bootstrap, version baked at build)   tools/  third_party.py release.py release_notes.py (release helpers, stdlib only)
+scripts/  get-qubit.sh get-qubit.ps1 (release bootstrap, version baked at build)   tools/  third_party.py release.py release_notes.py (release helpers, stdlib only) screenshots.py (README images, Playwright, e2e group)
 qubit/    server.py runner.py results.py assets.py cli.py paths.py lang.py session.py term.py   (platform code; lang.py = Ruff/Jedi editor tools, P7a; session.py = cells, term.py = shell, P7b)
 qb/       user-facing library (import qb); show.py = result protocol; data/ = crypto data layer (binance.py store.py fetch.py sample.py);
           research: result.py (Result + view registry) perf.py trades.py backtest.py ta.py stats.py study.py; charts/ (chart registry package);
@@ -343,6 +343,7 @@ frontend/ index.html app.css app.js ui.js results.js lang.js cells.js popout.htm
 config/   assets.json (pinned libs), assets.lock.json (sha512, committed)
 workspace/  user code (tracked; put private work in workspace/private/, gitignored)      data/  Parquet data root (gitignored, outside workspace/)
 tests/    pytest + smoke.py (CI)      .qubit/  vendor + runtime data (gitignored)
+.github/  workflows/ ci.yml release.yml; ISSUE_TEMPLATE/ PULL_REQUEST_TEMPLATE.md dependabot.yml (community files, Q5)      docs/ README.md (index) img/ (README banner, social preview, screenshots)
 ```
 
 ## Run protocol
@@ -449,6 +450,7 @@ protects the token and the workspace from OTHER origins and local mistakes, not 
 
 ## Rules for future code
 
+- **README images** (Q5): `docs/img/*.png` are REAL UI captures made by `uv run python tools/screenshots.py` (synthetic data, fixed seeds, empty temp data folder); never mock-ups. `tests/test_release.py` keeps README links, image files, the banner SVG and the workflow badge in sync. README claims must be true: no "production-ready", profit or guarantee language; keep the Limitations section.
 - Minimal code: dense modules, no boilerplate, no placeholder files, no new Python dependency without a strong reason (now: fastapi, uvicorn, websockets, numpy, numba, polars, ruff, jedi, tzdata on Windows only; no pandas/pyarrow/duckdb/requests/plotly). Data lives in the data root (`QUBIT_DATA`), never in `workspace/`; no `api.binance.com`.
 - No Node, no CDN, no build step. Must work offline after install.
 - Cross-platform first: Windows paths, LF/CRLF (.bat/.ps1 are CRLF), process-tree kill, UTF-8 console, ASCII-only .ps1/.bat.

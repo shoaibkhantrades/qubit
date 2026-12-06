@@ -10,7 +10,7 @@ The release page gets install commands, "what's new" from `CHANGELOG.md`, the up
 3. Licenses: `uv run python tools/third_party.py` and commit if it changed (a test fails when it is stale).
 4. Vulnerabilities: `uv export --frozen --no-hashes --all-groups --no-emit-project > /tmp/r.txt && uvx pip-audit -r /tmp/r.txt --no-deps --disable-pip`;
    frontend: POST `config/assets.json` versions to `https://registry.npmjs.org/-/npm/v1/security/advisories/bulk` (empty `{}` = none).
-5. Frontend libs changed? `uv run qubit assets` and commit `config/assets.lock.json`. UI changed? refresh `docs/img/` from `tests/e2e/shots/`.
+5. Frontend libs changed? `uv run qubit assets` and commit `config/assets.lock.json`. UI changed? `uv run python tools/screenshots.py` and commit `docs/img/`.
 6. CI green on `main` (Windows, macOS, Linux, fresh-install job).
 
 ## Cut it
