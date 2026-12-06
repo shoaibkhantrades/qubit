@@ -145,7 +145,7 @@ function paint() { // classes only (no rebuild): keeps focus and an open rename 
     const on = t.dataset.id === state.active;
     t.classList.toggle('on', on); t.classList.toggle('solo', solo); t.setAttribute('aria-selected', String(on)); t.tabIndex = on ? 0 : -1;
     t.toggleAttribute('data-run', running.has(t.dataset.id));
-    tint(t, projOf(t.dataset.id) ?? { id: t.dataset.id });
+    tint(t, projOf(t.dataset.id));
   }
 }
 function render(focusId) {
@@ -518,10 +518,9 @@ function initWindowControls() {
 // Names and paths are only ever shown through textContent (mk). Server contract (Step 1.4e-1): PATCH /api/projects/{id} {color}, POST .../duplicate, GET .../export; desktop_state carries pinned + closed_stack.
 const COLORS = ['red', 'orange', 'yellow', 'green', 'teal', 'blue', 'purple', 'pink'], MAX_CLOSED = 10, SVGNS = 'http://www.w3.org/2000/svg';
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
-const autoColor = (p) => { const k = String(p?.id ?? p?.name ?? ''); let h = 0; for (let i = 0; i < k.length; i++) h = (h * 31 + k.charCodeAt(i)) >>> 0; return COLORS[h % COLORS.length]; }; // stable per project, so a tab never has no colour
-const colorOf = (p) => { // CSS colour for a project's label: a palette name -> its theme token; a #hex is accepted as is; none set -> an automatic palette colour
+const colorOf = (p) => { // CSS colour for a project's label: a palette name -> its theme token; a #hex is accepted as is; anything else = no colour (CSS shows the neutral default label)
   const c = typeof p?.color === 'string' ? p.color.trim().toLowerCase() : '';
-  return COLORS.includes(c) ? `var(--pc-${c})` : /^#[0-9a-f]{3,8}$/.test(c) ? c : `var(--pc-${autoColor(p)})`;
+  return COLORS.includes(c) ? `var(--pc-${c})` : /^#[0-9a-f]{3,8}$/.test(c) ? c : '';
 };
 function tint(el, p) { const c = colorOf(p); if (c) { el.style.setProperty('--pc', c); el.dataset.pc = ''; } else { el.style.removeProperty('--pc'); delete el.dataset.pc; } }
 function cdot(p) { const c = colorOf(p); if (!c) return null; const d = mk('i', 'cdot'); d.style.setProperty('--pc', c); return d; }
@@ -638,7 +637,7 @@ function subClose(back) {
 }
 function subOpen(b, it, focus) { // Color: 8 swatches + "No color"
   subClose();
-  const s = mk('div', 'cm pb-cm pb-sub'), row = mk('div', 'pb-sw'), none = mk('button', 'cm-i', 'Automatic color'), pick = (c) => { menuClose(); it.pick(c); };
+  const s = mk('div', 'cm pb-cm pb-sub'), row = mk('div', 'pb-sw'), none = mk('button', 'cm-i', 'No color'), pick = (c) => { menuClose(); it.pick(c); };
   s.setAttribute('role', 'menu'); s.setAttribute('aria-label', 'Color');
   for (const c of COLORS) {
     const sw = mk('button', 'sw'); sw.type = 'button'; sw.tabIndex = -1; sw.setAttribute('role', 'menuitemradio'); sw.setAttribute('aria-checked', String(it.cur === c)); sw.setAttribute('aria-label', cap(c)); sw.title = cap(c);

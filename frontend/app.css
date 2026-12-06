@@ -239,35 +239,38 @@ dialog input:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 1px var
 .pb-all{grid-auto-flow:column;gap:6px;height:26px;margin:0 6px;padding:0 10px 0 8px;font-size:12px;white-space:nowrap;border-radius:999px}
 .pb-all .lbl{display:none}.pb-all{width:28px;height:28px;padding:0;margin:0 2px}
 @media (min-width:1440px){.pb-all .lbl{display:inline}.pb-all{width:auto;padding:0 12px 0 9px;margin:0 6px}}
-#pb-wrap{position:relative;display:flex;align-items:flex-end;align-self:stretch;flex:0 1 auto;min-width:0}
-#pb-tabs{display:flex;align-items:flex-end;gap:2px;flex:0 1 auto;min-width:0;height:32px;padding-right:2px;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;scroll-padding-inline:30px}
+#pb-wrap{position:relative;display:flex;align-items:center;align-self:stretch;flex:0 1 auto;min-width:0}
+#pb-tabs{display:flex;align-items:center;gap:4px;flex:0 1 auto;min-width:0;height:100%;padding:0 4px;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;scroll-padding-inline:30px}
 #pb-tabs::-webkit-scrollbar{display:none}
-.pb-nav{position:absolute;bottom:0;z-index:3;display:grid;place-items:center;width:26px;height:32px;color:var(--text)}
+.pb-nav{position:absolute;top:0;bottom:0;z-index:3;display:grid;place-items:center;width:26px;color:var(--text)}
 .pb-nav[hidden]{display:none}.pb-nav svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}.pb-nav:hover{color:var(--accent)}
 #pb-l{left:0;justify-content:start;padding-left:3px;background:linear-gradient(90deg,var(--tb) 55%,transparent)}
 #pb-r{right:0;justify-content:end;padding-right:3px;background:linear-gradient(270deg,var(--tb) 55%,transparent)}
-/* tabs (original slim pills). Every tab body is the same neutral surface; ONLY the 3px top bar carries the tab's colour (--pc; projects.js falls back to an automatic palette colour). Active tab = brighter surface */
-.pb-tab{--pc:var(--accent);position:relative;display:flex;align-items:center;gap:6px;flex:0 1 200px;min-width:96px;max-width:200px;height:28px;padding:0 4px 0 10px;border-radius:6px 6px 0 0;color:var(--text);background:color-mix(in srgb,var(--text) 6%,transparent);cursor:default;white-space:nowrap;font-size:12px;transition:background .12s,color .12s,transform .15s}
-.pb-tab::before{content:"";position:absolute;left:0;right:0;top:0;height:3px;border-radius:6px 6px 0 0;background:var(--pc);opacity:.75;transition:opacity .12s}
-.pb-tab:not(.on):hover{background:color-mix(in srgb,var(--text) 11%,transparent)}.pb-tab:not(.on):hover::before{opacity:1}
-.pb-tab:not(.on){color:color-mix(in srgb,var(--text) 78%,var(--dim))}
-.pb-tab.on{height:32px;background:color-mix(in srgb,var(--accent) 12%,var(--panel));color:var(--text);font-weight:500;box-shadow:0 -1px 0 color-mix(in srgb,var(--pc) 35%,transparent) inset}.pb-tab.on::before{opacity:1}
-.pb-tab:focus-visible{outline-offset:-2px}
+/* PROJECT tabs = "workspace pills": fully rounded, floating in the title bar, a colour dot as the label. Deliberately NOT shaped like the editor tabs (.tab: rectangular, accent top bar, joined to the pane) so the two systems cannot be confused.
+   The dot is the label: neutral by default (--text = white in dark, black in light); the user can recolour it (inline --pc from projects.js). Running = the dot pulses with a ring. Active = filled pill with a ring in the label colour */
+.pb-tab{--pc:var(--text);position:relative;display:flex;align-items:center;gap:8px;flex:0 1 190px;min-width:100px;max-width:190px;height:26px;padding:0 5px 0 11px;border-radius:999px;color:var(--dim);cursor:default;white-space:nowrap;font-size:12px;transition:background .15s,color .15s,box-shadow .15s,transform .15s}
+.pb-tab:not(.on):hover{background:color-mix(in srgb,var(--text) 7%,transparent);color:var(--text)}
+.pb-tab.on{background:color-mix(in srgb,var(--text) 10%,transparent);color:var(--text);font-weight:500;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--pc) 55%,transparent)}
+.pb-tab:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .pb-tab .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
-.pb-tab .dot{display:none;flex:none;color:var(--accent)}.pb-tab[data-run] .dot{display:block;animation:pulse 1.2s ease-in-out infinite}
-.pb-tab .x{display:grid;place-items:center;flex:none;width:18px;height:18px;border-radius:var(--r1);font-size:15px;line-height:1;color:var(--dim);visibility:hidden}
-.pb-tab .x:hover{background:color-mix(in srgb,var(--loss) 16%,transparent);color:var(--loss)}
-.pb-tab.on .x,.pb-tab:hover .x,.pb-tab:focus-within .x{visibility:visible}.pb-tab.solo .x{display:none}.pb-tab.solo{padding-right:10px}
-.pb-tab.new{flex:0 0 auto;min-width:0;max-width:none;padding-right:6px;background:var(--panel)}.pb-tab.new::before{display:none}.pb-tab .rin{flex:none;width:150px}
+.pb-tab .dot{display:block;flex:none;order:-1;width:8px;height:8px;border-radius:50%;background:var(--pc);opacity:.6;transition:opacity .15s}
+.pb-tab:hover .dot,.pb-tab.on .dot{opacity:1}
+.pb-tab[data-run] .dot{opacity:1;animation:tabring 1.4s ease-out infinite}
+@keyframes tabring{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--pc) 60%,transparent)}100%{box-shadow:0 0 0 6px transparent}}
+.pb-tab .x{display:grid;place-items:center;flex:none;width:16px;height:16px;border-radius:50%;font-size:13px;line-height:1;color:var(--dim);opacity:0;pointer-events:none;transition:opacity .15s,background .15s,color .15s}
+.pb-tab.on .x,.pb-tab:hover .x,.pb-tab:focus-within .x{opacity:1;pointer-events:auto}
+.pb-tab .x:hover{background:color-mix(in srgb,var(--loss) 18%,transparent);color:var(--loss)}
+.pb-tab.solo .x{display:none}.pb-tab.solo{padding-right:11px}
+.pb-tab.new{flex:0 0 auto;min-width:0;max-width:none;padding-right:8px;background:color-mix(in srgb,var(--text) 10%,transparent)}.pb-tab .rin{flex:none;width:150px}
 .pinic{display:inline-grid;place-items:center;flex:none;color:var(--accent)}.pinic svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
 .pb-tab .pin{display:none}
-.pb-tab.pinned{flex:0 0 auto;min-width:0;width:34px;padding:0;justify-content:center;gap:0}
+.pb-tab.pinned{flex:0 0 auto;min-width:0;width:28px;padding:0;justify-content:center;gap:0}
 .pb-tab.pinned .pin{display:inline-grid;width:16px;height:16px;color:var(--pc)}.pb-tab.pinned .nm,.pb-tab.pinned .x{display:none}
-.pb-tab.pinned .dot{position:absolute;right:5px;bottom:5px;width:5px;height:5px}
-.pb-tab.pinned.ren{flex:0 1 200px;min-width:150px;width:auto;padding:0 6px;justify-content:flex-start}.pb-tab.pinned.ren .pin{display:none}
-.pb-tab.cyc{background:var(--hover);color:var(--text);box-shadow:inset 0 0 0 1px var(--accent)}
+.pb-tab.pinned .dot{display:none}.pb-tab.pinned[data-run] .dot{display:block;position:absolute;right:3px;bottom:3px;width:6px;height:6px}
+.pb-tab.pinned.ren{flex:0 1 190px;min-width:150px;width:auto;padding:0 8px;justify-content:flex-start}.pb-tab.pinned.ren .pin{display:none}.pb-tab.pinned.ren .dot{display:block}
+.pb-tab.cyc{background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--text);box-shadow:inset 0 0 0 1px var(--accent)}
 #pb-tabs.dragging,#pb-tabs.dragging .pb-tab{cursor:grabbing}
-.pb-tab.drag{z-index:2;transition:none;background:color-mix(in srgb,var(--accent) 12%,var(--panel));box-shadow:var(--lift-sh);scale:1.03}
+.pb-tab.drag{z-index:2;transition:none;background:var(--raised);color:var(--text);box-shadow:var(--lift-sh),inset 0 0 0 1px var(--line2);scale:1.04}
 /* header icon buttons (layout toggles, theme, +, All Projects): one 28px round-rect, 16px icons, accent tint when pressed */
 #top .ib{width:28px;height:28px;border-radius:7px;transition:background .15s,color .15s,box-shadow .15s}
 #top .ib .ic svg,#top .ib svg{width:16px;height:16px}
