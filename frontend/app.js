@@ -106,9 +106,18 @@ term.open($('#p-console'));
 const resetTerm = () => { buf = ''; term.reset(); term.write('\x1b[?25l'); };
 resetTerm();
 new ResizeObserver(() => { try { fit.fit(); term.refresh(0, term.rows - 1); } catch { /* pane hidden */ } }).observe($('#p-console')); // refresh: xterm can stay blank after its pane was display:none
-let autoScroll = lsGet('qubit.con.autoscroll', true), lastRun = {}; // lastRun {path, code, stopped}: context for the console menu (Copy for Claude)
-const out = (s) => { $('#con-empty').hidden = true; buf += s; raf ||= requestAnimationFrame(() => { const y = term.buffer.active.viewportY, t = buf; buf = ''; raf = 0; term.write(t, () => { if (!autoScroll) term.scrollToLine(y); }); }); };
-$('#clear').onclick = () => { resetTerm(); $('#con-empty').hidden = false; };
+let autoScroll = lsGet('qubit.con.autoscroll', true); // the active project's lastRun {path, code, stopped} (console menu: Copy for Claude) is getUi(curPid).run.last
+// Step 1.4c-2: every project keeps its own console text in ui[pid].consoleBuffer (rendered entries, newest last, at most CON_MAX lines); xterm only shows the active project's
+const CON_MAX = 5000, nl = (s) => { let n = 0; for (let i = s.indexOf('\n'); i >= 0; i = s.indexOf('\n', i + 1)) n++; return n; };
+function conPush(pid, s) {
+  const u = getUi(pid); u.consoleBuffer.push(s); u.conLines += nl(s);
+  while (u.conLines > CON_MAX && u.consoleBuffer.length > 1) u.conLines -= nl(u.consoleBuffer.shift()); // drop the oldest entries
+  if (u.conLines > CON_MAX) { u.consoleBuffer[0] = u.consoleBuffer[0].split('\n').slice(-CON_MAX - 1).join('\n'); u.conLines = CON_MAX; } // one huge entry
+}
+const conClear = (pid) => { const u = getUi(pid); u.consoleBuffer = []; u.conLines = 0; };
+function renderCon() { const u = getUi(curPid); resetTerm(); if (u.consoleBuffer.length) term.write(u.consoleBuffer.join('')); $('#con-empty').hidden = !!u.consoleBuffer.length; } // reset first: no flash of the previous project's lines
+const out = (s, pid = curPid) => { conPush(pid, s); if (pid !== curPid) return; $('#con-empty').hidden = true; buf += s; raf ||= requestAnimationFrame(() => { const y = term.buffer.active.viewportY, t = buf; buf = ''; raf = 0; term.write(t, () => { if (!autoScroll) term.scrollToLine(y); }); }); };
+$('#clear').onclick = () => { conClear(curPid); resetTerm(); $('#con-empty').hidden = false; }; // only the active project's buffer
 $('#copy').onclick = guard(async () => {
   let text = term.getSelection();
   if (!text) { const b = term.buffer.active, lines = []; for (let i = 0; i < b.length; i++) lines.push(b.getLine(i).translateToString(true)); text = lines.join('\n').trimEnd(); }
@@ -266,6 +275,7 @@ function switchProject(to) { // A -> B
   tabs.clear(); for (const t of u.tabs) { t.view = u.views.get(t.path) || t.view; tabs.set(t.path, t); } // in place: lang.js / extchange.js hold this Map
   expanded.clear(); for (const p of u.expanded) expanded.add(p);
   active = null; activate(tabs.has(u.active) ? u.active : [...tabs.keys()].at(-1) || null); // none -> welcome screen
+  renderCon(); paintRun(); paintConn(); lang?.problems.refresh(); connect(to); // console, status chips and Problems follow the new project; its socket opens on the first visit
   loadTree().then(() => restoreUi(to, tk));
 }
 addEventListener('qubit:project', (e) => switchProject(e.detail?.id ?? ''));
@@ -553,19 +563,37 @@ results = mount($('#results-body'), { token: TOKEN, C, ic, menu, toast, ask, run
 results.restore().catch(() => {}); // reload: show the newest run again
 // ---- run / stop over WebSocket ----
 const LABEL = { idle: 'Idle', running: 'Running', ok: 'Finished', fail: 'Failed', stopped: 'Stopped', offline: 'Disconnected' };
-let ws, running = false, started = false, t0 = 0, timer = 0, wasDown = false, viewRun = 0, sessRun = 0, cellOn = false;
-function ui(state, text) {
+let running = false, t0 = 0, timer = 0, viewRun = 0, sessRun = 0, cellOn = false; // running mirrors ui[curPid].run; timer / t0: the session-cell clock (Run clocks live in ui[pid].run)
+function ui(state, text, pid = curPid) { // store in ui[pid].run; the DOM only for the active project
+  const r = getUi(pid).run; r.state = state; r.text = text || LABEL[state];
+  if (pid === curPid) paintRun();
+}
+function paintRun() {
+  const { state, text } = getUi(curPid).run;
   running = state === 'running';
   $('#run').disabled = running || state === 'offline'; $('#stop').disabled = !running;
-  $('#app').dataset.s = state; $('#runtxt').textContent = $('#st-run').textContent = text || LABEL[state];
+  $('#app').dataset.s = state; $('#runtxt').textContent = $('#st-run').textContent = text;
   $('#runinfo').dataset.s = $('#st-run').dataset.s = state;
 }
-const conn = (s, text) => { $('#st-conn').dataset.s = s; $('#st-conn').lastChild.textContent = text; };
-function connect() {
-  ws = new WebSocket(withProject(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?token=${TOKEN}`));
-  ws.onopen = () => { conn('ok', 'Connected'); if (!running) ui('idle'); if (wasDown) { wasDown = false; results.restore().catch(() => {}); } }; // reconnect: rebuild Output from the run store
-  ws.onmessage = (e) => onMsg(JSON.parse(e.data));
-  ws.onclose = () => { clearInterval(timer); wasDown = true; conn('offline', 'Disconnected'); ui('offline'); setTimeout(connect, 1000); };
+function paintConn() { const c = getUi(curPid).conn; $('#st-conn').dataset.s = c.s; $('#st-conn').lastChild.textContent = c.text; }
+const conn = (s, text, pid = curPid) => { const c = getUi(pid).conn; c.s = s; c.text = text; if (pid === curPid) paintConn(); };
+const sock = () => (hasUi(curPid) ? getUi(curPid).ws : null);
+const BACKOFF = [1000, 2000, 5000];
+function connect(pid) { // one /ws per visited project, kept alive while hidden; every message is routed by THIS socket's pid, never by the active project
+  if (!hasUi(pid)) return;
+  const u = getUi(pid); if (u.ws) return; // open / connecting: never a second socket
+  clearTimeout(u.wsT);
+  const w = u.ws = new WebSocket(withProject(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?token=${TOKEN}`, pid));
+  w.onopen = () => {
+    if (u.ws !== w) return; u.wsTry = 0; conn('ok', 'Connected', pid); if (u.run.state !== 'running') ui('idle', undefined, pid);
+    if (u.wasDown) { u.wasDown = false; if (pid === curPid) results.restore().catch(() => {}); } // reconnect: rebuild Output from the run store
+  };
+  w.onmessage = (e) => { if (u.ws === w) onMsg(pid, JSON.parse(e.data)); };
+  w.onclose = () => {
+    if (u.ws !== w) return; // closed on purpose (project tab closed) or superseded
+    u.ws = null; clearInterval(u.run.timer); u.wasDown = true; conn('offline', 'Disconnected', pid); ui('offline', undefined, pid);
+    u.wsT = setTimeout(() => connect(pid), BACKOFF[Math.min(u.wsTry++, BACKOFF.length - 1)]); // 1s, 2s, 5s, 5s ...
+  };
 }
 let pop = null, popTimer = 0, live = null;
 function relay(m) { // main window -> pop-out: same message content as the WebSocket, only while a pop-out is open (session items carry `run` and stay in the main window)
@@ -585,62 +613,66 @@ $('#popout').onclick = () => {
   popTimer = setInterval(() => { if (pop.closed) { clearInterval(popTimer); pop = null; togglePanel('results', false); } }, 400); // closing the window brings the panel back
 };
 addEventListener('beforeunload', () => { bc.postMessage({ t: 'bye' }); if (pop && !pop.closed) pop.close(); });
-function onMsg(m) {
-  relay(m);
-  if (m.type === 'session' && m.run) sessRun = m.run;
-  if (cells?.handle(m)) return;
+function onMsg(pid, m) {
+  const u = getUi(pid), r = u.run, act = pid === curPid;
+  if (act) { relay(m); if (m.type === 'session' && m.run) sessRun = m.run; if (cells?.handle(m)) return; }
+  else if (!['started', 'output', 'exit', 'error'].includes(m.type)) return; // Output panel / session cells of a hidden project: later steps
   if (m.type === 'started') {
-    if (off.has('bottom')) { showPane(btabs[0]); togglePanel('bottom', false); } // a run always reveals its console
-    started = true; viewRun = m.run; lastRun = { path: m.path }; results.runStarted(m.run, m.path); t0 = performance.now(); resetTerm(); $('#con-empty').hidden = true; out(`\x1b[2m$ python ${m.path}\x1b[0m\r\n`);
-    timer = setInterval(() => ui('running', `Running ${((performance.now() - t0) / 1000).toFixed(1)}s`), 100); ui('running', 'Running 0.0s');
+    if (act && off.has('bottom')) { showPane(btabs[0]); togglePanel('bottom', false); } // a run always reveals its console
+    r.started = true; r.last = { path: m.path }; conClear(pid);
+    if (act) { viewRun = m.run; results.runStarted(m.run, m.path); resetTerm(); $('#con-empty').hidden = true; }
+    out(`\x1b[2m$ python ${m.path}\x1b[0m\r\n`, pid);
+    r.t0 = performance.now(); clearInterval(r.timer);
+    r.timer = setInterval(() => ui('running', `Running ${((performance.now() - r.t0) / 1000).toFixed(1)}s`, pid), 100); ui('running', 'Running 0.0s', pid);
   } else if (m.type === 'result') {
     if (!m.run || m.run === viewRun) results.add(m.item); // session items of a run the viewer is not showing are in the store (run history)
   } else if (m.type === 'clear') {
     if (!m.run || m.run === viewRun) results.clear();
   } else if (m.type === 'output') {
-    out(m.stream === 'stderr' ? `\x1b[91m${m.data}\x1b[0m` : m.data);
+    out(m.stream === 'stderr' ? `\x1b[91m${m.data}\x1b[0m` : m.data, pid);
   } else if (m.type === 'exit') {
-    clearInterval(timer); $('#con-empty').hidden = true; lastRun = { ...lastRun, code: m.code, stopped: m.stopped };
+    clearInterval(r.timer); if (act) $('#con-empty').hidden = true; r.last = { ...r.last, code: m.code, stopped: m.stopped };
     const word = m.stopped ? 'Stopped' : m.code === 0 ? 'Finished' : `Failed (exit ${m.code})`;
-    out(`\r\n\x1b[2m[${m.stopped ? 'stopped' : 'exit ' + m.code} after ${m.seconds}s]\x1b[0m\r\n`);
-    ui(m.stopped ? 'stopped' : m.code === 0 ? 'ok' : 'fail', `${word} in ${m.seconds}s`); results.runEnded();
+    out(`\r\n\x1b[2m[${m.stopped ? 'stopped' : 'exit ' + m.code} after ${m.seconds}s]\x1b[0m\r\n`, pid);
+    ui(m.stopped ? 'stopped' : m.code === 0 ? 'ok' : 'fail', `${word} in ${m.seconds}s`, pid); if (act) results.runEnded();
   } else if (m.type === 'error') {
-    toast(m.message); if (!started) ui('idle');
+    if (act) toast(m.message); if (!r.started) ui('idle', undefined, pid);
   }
 }
 const runCurrent = guard(async () => {
   if (running) return;
   const t = tabs.get(active);
   if (!t || !t.path.endsWith('.py')) { toast('Open a .py file to run it', 'info'); return; }
-  if (ws.readyState !== WebSocket.OPEN) { toast('Not connected to the Qubit server'); return; }
-  ui('running', 'Starting...'); started = false;
-  try { await saveAll(); } catch (e) { ui('idle'); throw e; }
-  if (t.untitled) { ui('idle'); return; } // Save As was cancelled
+  const pid = curPid, w = sock(); // the run belongs to the project it was started in
+  if (w?.readyState !== WebSocket.OPEN) { toast('Not connected to the Qubit server'); return; }
+  ui('running', 'Starting...', pid); getUi(pid).run.started = false;
+  try { await saveAll(); } catch (e) { ui('idle', undefined, pid); throw e; }
+  if (t.untitled || w.readyState !== WebSocket.OPEN) { if (hasUi(pid) && getUi(pid).run.state === 'running') ui('idle', undefined, pid); return; } // Save As was cancelled / the socket dropped while saving
   lang?.lintNow(t.model); // refresh Problems for this run (never blocks it)
-  ws.send(JSON.stringify({ type: 'run', path: t.path }));
+  w.send(JSON.stringify({ type: 'run', path: t.path }));
 });
 $('#run').onclick = runCurrent;
-const stopRun = () => cells?.busy() ? cells.interrupt() : running && ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: 'stop' })); // a session cell is interrupted (KeyboardInterrupt), a Run is killed
+const stopRun = () => cells?.busy() ? cells.interrupt() : running && sock()?.readyState === WebSocket.OPEN && sock().send(JSON.stringify({ type: 'stop' })); // a session cell is interrupted (KeyboardInterrupt), a Run is killed
 $('#stop').onclick = stopRun;
 
 // ---- boot ----
 lang = initLang({ monaco, editor, $, h, ic, token: TOKEN, tabs, open: openFile, toast });
-cells = initCells({ monaco, editor, $, menu, toast, send: (m) => ws?.readyState === WebSocket.OPEN && (ws.send(JSON.stringify(m)), true), pathOf: (m) => [...tabs.values()].find((t) => t.model === m)?.path,
+cells = initCells({ monaco, editor, $, menu, toast, send: (m) => sock()?.readyState === WebSocket.OPEN && (sock().send(JSON.stringify(m)), true), pathOf: (m) => [...tabs.values()].find((t) => t.model === m)?.path,
   onState(state, m) { // session cell lifecycle -> the same run pill / Stop button / Output panel as a Run
     if (state === 'running') {
       if (running && !cellOn) return; // a fresh Run owns the pill
       if (off.has('bottom')) { showPane(btabs[0]); togglePanel('bottom', false); }
       if (viewRun !== sessRun) { viewRun = sessRun; results.runStarted(sessRun, active); }
-      cellOn = true; lastRun = { path: active }; $('#con-empty').hidden = true; out('\x1b[2m[cell]\x1b[0m\r\n'); clearInterval(timer); t0 = performance.now();
-      timer = setInterval(() => ui('running', `Cell ${((performance.now() - t0) / 1000).toFixed(1)}s`), 100); ui('running', 'Cell 0.0s');
+      cellOn = true; getUi(curPid).run.last = { path: active }; $('#con-empty').hidden = true; out('\x1b[2m[cell]\x1b[0m\r\n'); clearInterval(timer); t0 = performance.now();
+      const cp = curPid; timer = setInterval(() => ui('running', `Cell ${((performance.now() - t0) / 1000).toFixed(1)}s`, cp), 100); ui('running', 'Cell 0.0s');
     } else if (cellOn) {
-      clearInterval(timer); cellOn = false; lastRun = { ...lastRun, code: state === 'ok' ? 0 : state === 'error' ? 1 : undefined };
+      clearInterval(timer); cellOn = false; { const r = getUi(curPid).run; r.last = { ...r.last, code: state === 'ok' ? 0 : state === 'error' ? 1 : undefined }; }
       if (state === 'ok' || state === 'error') { ui(state === 'ok' ? 'ok' : 'fail', `Cell ${state === 'ok' ? 'done' : 'failed'} in ${m.seconds ?? '?'}s`); results.runEnded(); } else ui('idle');
     }
   } });
-initPanelMenus({ bindContext, h, ic, C, toast, $, term, problems: lang.problems, clear: () => $('#clear').click(), lastRun: () => lastRun, auto: { get: () => autoScroll, set: (v) => { autoScroll = v; lsSet('qubit.con.autoscroll', v); } } });
+initPanelMenus({ bindContext, h, ic, C, toast, $, term, problems: lang.problems, clear: () => $('#clear').click(), lastRun: () => getUi(curPid).run.last, auto: { get: () => autoScroll, set: (v) => { autoScroll = v; lsSet('qubit.con.autoscroll', v); } } });
 eo = initEditorOptions({ monaco, editor, $, toast, keys, pathOf: (m) => [...tabs.values()].find((t) => t.model === m)?.path, runFile: runCurrent });
 $('#st-py').textContent = 'Python …';
 const health = api('/api/health').then((j) => { $('#st-py').textContent = 'Python ' + j.python; wsId = j.ws || 'default'; }).catch(() => { $('#st-py').textContent = ''; wsId = 'default'; });
 Promise.all([loadTree(), health]).then(() => restoreUi(curPid, switchTk)).catch(() => {}); // reload: reopen the active project's saved tabs + view state (qubit.ui.<pid>)
-connect();
+connect(curPid);

@@ -14,7 +14,8 @@ export function setActive(pid) {
 // tabs: the tab objects {path, dirty, model, ...} of a parked project; models: every Monaco model of the project keyed `${pid}::${path}`; restored: saved tabs (localStorage qubit.ui.<pid>) already reopened
 const uis = new Map();
 export const hasUi = (pid) => uis.has(pid);
-export function getUi(pid) { if (!uis.has(pid)) uis.set(pid, { tabs: [], active: null, expanded: new Set(), views: new Map(), models: new Map(), restored: false }); return uis.get(pid); }
+// Step 1.4c-2: consoleBuffer (rendered entries, app.js caps it) / conLines, run {state,text,started,t0,timer,last} (status bar + Run/Stop), conn (status-bar socket chip), ws (this project's /ws socket) + wsTry / wsT (reconnect backoff) / wasDown
+export function getUi(pid) { if (!uis.has(pid)) uis.set(pid, { tabs: [], active: null, expanded: new Set(), views: new Map(), models: new Map(), restored: false, consoleBuffer: [], conLines: 0, run: { state: 'idle', text: 'Idle', started: false, t0: 0, timer: 0, last: {} }, conn: { s: 'idle', text: 'Connecting' }, ws: null, wsTry: 0, wsT: 0, wasDown: false }); return uis.get(pid); }
 export const mkey = (pid, path) => `${pid}::${path}`;
 export function trackModel(tab) { // register tab.model under `${tab.pid}::${tab.path}`; call again after the path changed
   const u = getUi(tab.pid);
@@ -24,6 +25,7 @@ export function trackModel(tab) { // register tab.model under `${tab.pid}::${tab
 }
 export function disposeProjectUi(pid, forget = false) { // project tab closed / project deleted: dispose its models (unsaved edits are gone) and drop ui[pid]; forget also removes the saved tab list
   const u = uis.get(pid); uis.delete(pid);
+  if (u) { clearTimeout(u.wsT); clearInterval(u.run.timer); const w = u.ws; u.ws = null; try { w?.close(); } catch { /* already closed */ } } // u.ws = null first: the socket's onclose must not reconnect
   for (const m of [...(u?.models.values() || [])]) { try { m.dispose(); } catch { /* already disposed */ } }
   if (forget) { try { localStorage.removeItem('qubit.ui.' + pid); } catch { /* storage blocked */ } }
 }
@@ -40,12 +42,12 @@ export function api(url, opts = {}, projectId) { // fetch() + project header (+ 
   return fetch(url, { ...opts, headers });
 }
 
-export function withProject(url) { // append ?project=<id> / &project=<id> (before any #fragment)
-  const s = String(url);
-  if (!state.active || isGlobal(s)) return url;
+export function withProject(url, projectId) { // append ?project=<id> / &project=<id> (before any #fragment); projectId (string) overrides the active project
+  const s = String(url), pid = typeof projectId === 'string' ? projectId : state.active;
+  if (!pid || isGlobal(s)) return url;
   const i = s.indexOf('#'), base = i < 0 ? s : s.slice(0, i), hash = i < 0 ? '' : s.slice(i);
   const sep = /[?&]$/.test(base) ? '' : base.includes('?') ? '&' : '?';
-  return `${base}${sep}project=${encodeURIComponent(state.active)}${hash}`;
+  return `${base}${sep}project=${encodeURIComponent(pid)}${hash}`;
 }
 
 // GET /api/projects -> state.list; active = the server's remembered active project (desktop_state), else "default". Never throws.
