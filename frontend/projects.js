@@ -45,7 +45,7 @@ export async function loadProjects() {
   return state.list;
 }
 
-// ---- Project tab bar (Step 1.4b): open-project tabs, "+", All Projects menu, running dots. Only chrome: switching the content is Step 1.4c ----
+// ---- Title bar (Steps 1.4b / 1.4b2): the project tabs live inside the custom title row (#top) next to the window controls. Only chrome: switching the content is Step 1.4c ----
 // Server contract used here. Only GET /api/projects and GET /api/projects/state are confirmed by loadProjects(); the rest is the REST convention.
 // Each entry lists candidate [method, url] pairs, tried in order ONLY when the server says the route does not exist (405, or FastAPI's plain 404 "Not Found").
 const pu = (id) => `/api/projects/${encodeURIComponent(id)}`;
@@ -77,7 +77,7 @@ async function call(key, arg, body) { // JSON request to a ROUTES entry; returns
 const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }; // textContent only: project names are never parsed as HTML
 const nameOf = (id) => state.list.find((p) => p?.id === id)?.name || id;
 const sel = (id) => `[data-id="${CSS.escape(id)}"]`;
-let bar, strip, menu, menuBtn, errBox, inited = false;
+let bar, app, strip, wrapEl, navL, navR, menu, menuBtn, errBox, inited = false, winInited = false;
 let open = [], running = new Set(), runsMissing = false, polling = false, menuOpen = false, saveChain = Promise.resolve();
 
 function persist() { // open tabs + active id -> desktop_state; serialized so the last write wins
@@ -94,7 +94,7 @@ async function reloadList() { // GET /api/projects -> state.list
 function showErr(anchor, msg) { // one inline error bubble under the bar, aligned to the input it belongs to
   if (!anchor || !msg) { errBox.hidden = true; return; }
   errBox.textContent = msg; errBox.hidden = false;
-  const b = bar.getBoundingClientRect(), a = anchor.getBoundingClientRect();
+  const b = app.getBoundingClientRect(), a = anchor.getBoundingClientRect();
   errBox.style.left = Math.max(0, Math.min(a.left - b.left, b.width - errBox.offsetWidth - 8)) + 'px';
 }
 
@@ -118,8 +118,61 @@ function paint() { // classes only (no rebuild): keeps focus and an open rename 
 }
 function render(focusId) {
   strip.replaceChildren(...open.map(tabEl));
-  paint();
+  paint(); navUpdate();
   if (focusId) strip.querySelector('.pb-tab' + sel(focusId))?.focus();
+}
+
+function navUpdate() { // ‹ › only while tabs overflow, and only on the side that still has hidden tabs
+  if (!strip) return;
+  const over = strip.scrollWidth > strip.clientWidth + 1;
+  navL.hidden = !over || strip.scrollLeft < 2;
+  navR.hidden = !over || strip.scrollLeft + strip.clientWidth >= strip.scrollWidth - 2;
+}
+
+// ---- drag to reorder: the dragged tab follows the pointer (translateX, no ghost); neighbours swap when its centre crosses theirs ----
+let drag = null, swallowClick = false;
+const tabsOnly = () => [...strip.querySelectorAll('.pb-tab:not(.new)')];
+const midOf = (el) => { const r = el.getBoundingClientRect(); return r.left + r.width / 2; };
+function dragDown(e) {
+  if (e.button !== 0 || e.target.closest('.x, input')) return;
+  const t = e.target.closest('.pb-tab:not(.new)');
+  if (!t || open.length < 2 || t.querySelector('input')) return;
+  drag = { t, id: t.dataset.id, pid: e.pointerId, x0: e.clientX, left0: t.getBoundingClientRect().left, on: false };
+  addEventListener('pointermove', dragMove); addEventListener('pointerup', dragUp); addEventListener('pointercancel', dragUp); addEventListener('keydown', dragKey, true);
+}
+function dragMove(e) {
+  if (!drag || e.pointerId !== drag.pid) return;
+  if (!drag.on) {
+    if (Math.abs(e.clientX - drag.x0) < 5) return; // below the threshold it is still a click / double-click
+    drag.on = true; strip.classList.add('dragging'); drag.t.classList.add('drag');
+    try { drag.t.setPointerCapture(e.pointerId); } catch { /* window-level listeners still work */ }
+  }
+  const r = strip.getBoundingClientRect();
+  if (e.clientX < r.left + 24) strip.scrollLeft -= 14; else if (e.clientX > r.right - 24) strip.scrollLeft += 14; // edge auto-scroll
+  const t = drag.t, w = t.offsetWidth, want = Math.max(r.left, Math.min(r.right - w, drag.left0 + e.clientX - drag.x0));
+  t.style.transform = '';
+  for (let n = tabsOnly().length; n-- > 0;) { // swap with a neighbour once the dragged centre passes its centre
+    const c = want + w / 2, p = t.previousElementSibling, nx = t.nextElementSibling;
+    if (p?.classList.contains('pb-tab') && c < midOf(p)) strip.insertBefore(t, p);
+    else if (nx?.classList.contains('pb-tab') && !nx.classList.contains('new') && c > midOf(nx)) nx.after(t);
+    else break;
+  }
+  t.style.transform = `translateX(${want - t.getBoundingClientRect().left}px)`;
+}
+function dragKey(e) { if (e.key === 'Escape' && drag?.on) { e.preventDefault(); e.stopPropagation(); dragEnd(true); } }
+const dragUp = (e) => { if (drag && e.pointerId === drag.pid) dragEnd(e.type === 'pointercancel'); };
+function dragEnd(cancel) {
+  const d = drag; drag = null;
+  removeEventListener('pointermove', dragMove); removeEventListener('pointerup', dragUp); removeEventListener('pointercancel', dragUp); removeEventListener('keydown', dragKey, true);
+  if (!d?.on) return;
+  swallowClick = true; setTimeout(() => { swallowClick = false; }, 0); // the click that follows the drop must not activate / rename
+  strip.classList.remove('dragging'); d.t.classList.remove('drag'); d.t.style.transform = '';
+  if (cancel) { render(); return; }
+  const ids = tabsOnly().map((t) => t.dataset.id), changed = ids.join('\n') !== open.join('\n');
+  open = ids;
+  if (d.id !== state.active) setActive(d.id); // dropping a tab also activates it; the "qubit:project" handler repaints + persists
+  else if (changed) persist();
+  navUpdate();
 }
 
 function activate(id) { // open (if needed) and activate; setActive() fires "qubit:project", whose handler repaints + persists
@@ -262,13 +315,50 @@ async function pollRuns() { // one GET per OPEN project (explicit project overri
   } finally { polling = false; }
 }
 
+// ---- Window controls (frameless pywebview window). Hidden in a browser and with QUBIT_NATIVE_FRAME=1 (no JS bridge then) ----
+function initWindowControls() {
+  const wc = document.getElementById('wc');
+  if (!wc || winInited) return;
+  winInited = true;
+  const api = () => window.pywebview?.api, ready = () => typeof api()?.toggle_maximize === 'function';
+  const mx = document.getElementById('wc-max');
+  const sync = async () => {
+    try {
+      const m = !!(await api().is_maximized());
+      wc.toggleAttribute('data-max', m);
+      const l = m ? 'Restore' : 'Maximize'; mx.title = l; mx.setAttribute('aria-label', l);
+    } catch { /* bridge gone (window closing) */ }
+  };
+  const toggle = async () => { try { const m = !!(await api().toggle_maximize()); wc.toggleAttribute('data-max', m); sync(); } catch { /* ignore */ } };
+  const show = () => { if (!ready()) return; wc.hidden = false; sync(); };
+  if (window.pywebview) show();
+  addEventListener('pywebviewready', show);
+  document.getElementById('wc-min').addEventListener('click', () => { try { api().minimize(); } catch { /* ignore */ } });
+  mx.addEventListener('click', toggle);
+  document.getElementById('wc-close').addEventListener('click', () => { try { api().close(); } catch { /* ignore */ } });
+  let rz = 0; addEventListener('resize', () => { if (!ready()) return; clearTimeout(rz); rz = setTimeout(sync, 150); }); // Win+Up, edge snapping, ...
+  // double-click on the drag region = maximize / restore. Detected on mousedown pairs: pywebview starts a native move on the first press, which can swallow the "dblclick" event
+  let last = { t: 0, x: 0, y: 0 }, done = 0;
+  const twice = (e) => {
+    if (!ready() || !e.target.closest?.('.pywebview-drag-region')) return;
+    if (e.type === 'dblclick') { if (performance.now() - done > 600) { done = performance.now(); toggle(); } return; }
+    if (e.button !== 0) return;
+    const now = performance.now(), hit = now - last.t < 450 && Math.abs(e.clientX - last.x) < 6 && Math.abs(e.clientY - last.y) < 6;
+    last = hit ? { t: 0, x: 0, y: 0 } : { t: now, x: e.clientX, y: e.clientY };
+    if (hit) { done = now; toggle(); }
+  };
+  document.addEventListener('mousedown', twice); document.addEventListener('dblclick', twice);
+}
+
 export async function initProjectBar() { // call once, after loadProjects(). Never throws.
   try {
-    bar = document.getElementById('project-bar');
-    if (!bar || inited) return;
-    strip = document.getElementById('pb-tabs'); menu = document.getElementById('pb-menu'); menuBtn = document.getElementById('pb-all'); errBox = document.getElementById('pb-err');
+    initWindowControls(); // independent of projects: also runs on a legacy server
+    bar = document.getElementById('top'); app = document.getElementById('app');
+    if (!bar || !app || inited) return;
+    strip = document.getElementById('pb-tabs'); wrapEl = document.getElementById('pb-wrap'); navL = document.getElementById('pb-l'); navR = document.getElementById('pb-r');
+    menu = document.getElementById('pb-menu'); menuBtn = document.getElementById('pb-all'); errBox = document.getElementById('pb-err');
     const add = document.getElementById('pb-add');
-    if (!state.list.length) { bar.hidden = true; document.getElementById('app')?.style.setProperty('--pb-h', '0px'); return; } // legacy server without projects: no bar
+    if (!state.list.length) { for (const e of [wrapEl, add, menuBtn]) if (e) e.hidden = true; return; } // legacy server without projects: title row without tabs
     inited = true;
     let saved = null;
     try { const r = await api('/api/projects/state'); if (r.ok) saved = await r.json(); } catch { /* fall back to the active project only */ }
@@ -279,10 +369,24 @@ export async function initProjectBar() { // call once, after loadProjects(). Nev
     if (!ids.has(state.active)) setActive(open[0]); // e.g. the remembered "default" no longer exists
 
     strip.addEventListener('click', (e) => {
+      if (swallowClick) { e.stopPropagation(); return; }
       const t = e.target.closest('.pb-tab:not(.new)');
       if (!t) return;
       if (e.target.closest('.x')) closeTab(t.dataset.id); else activate(t.dataset.id);
     });
+    strip.addEventListener('pointerdown', dragDown);
+    strip.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); }); // no middle-click autoscroll cursor
+    strip.addEventListener('auxclick', (e) => { const t = e.button === 1 && e.target.closest('.pb-tab:not(.new)'); if (t) { e.preventDefault(); closeTab(t.dataset.id); } }); // same rules as ×: the last tab stays
+    strip.addEventListener('scroll', navUpdate, { passive: true });
+    wrapEl.addEventListener('wheel', (e) => { // wheel scrolls the strip sideways while it overflows
+      if (strip.scrollWidth <= strip.clientWidth + 1) return;
+      const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (!d) return;
+      e.preventDefault(); strip.scrollLeft += e.deltaMode === 1 ? d * 32 : d;
+    }, { passive: false });
+    navL.addEventListener('click', () => strip.scrollBy({ left: -Math.max(120, strip.clientWidth * 0.6), behavior: 'smooth' }));
+    navR.addEventListener('click', () => strip.scrollBy({ left: Math.max(120, strip.clientWidth * 0.6), behavior: 'smooth' }));
+    if (typeof ResizeObserver === 'function') new ResizeObserver(navUpdate).observe(strip); else addEventListener('resize', navUpdate);
     strip.addEventListener('dblclick', (e) => { const t = e.target.closest('.pb-tab:not(.new)'); if (t && !e.target.closest('.x')) startRename(t.dataset.id); });
     strip.addEventListener('keydown', (e) => {
       const t = e.target.closest?.('.pb-tab:not(.new)');

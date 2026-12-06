@@ -20,20 +20,29 @@
 <!-- <i data-i="name"> placeholders become inline SVG icons (icon map in app.js); data-k / title "Mod+X" are localised to Ctrl/Cmd -->
 <div id="app" data-s="idle">
   <header id="top">
-    <div class="brand wm"><b>Q</b>ubit</div>
-    <span id="crumb"></span>
-    <span class="sp"></span>
-    <span class="acts lay" role="group" aria-label="Layout"><button id="lay-explorer" class="ib" aria-pressed="true" aria-label="Explorer" title="Hide Explorer (Mod+B)"><i data-i="layout-left"></i></button><button id="lay-bottom" class="ib" aria-pressed="true" aria-label="Panel" title="Hide panel (Mod+J)"><i data-i="layout-bottom"></i></button><button id="lay-results" class="ib" aria-pressed="true" aria-label="Output" title="Hide Output (Mod+Alt+B)"><i data-i="layout-right"></i></button></span>
-    <button id="theme" class="ib" aria-label="Switch theme"></button>
-    <span id="runinfo" class="pill" data-s="idle" role="status"><i class="dot"></i><span id="runtxt">Idle</span></span>
-  </header>
-  <div id="project-bar">
-    <div id="pb-tabs" role="tablist" aria-label="Open projects"></div>
+    <div class="brand wm pywebview-drag-region" aria-label="Qubit"><b>Q</b>ubit</div>
+    <div id="pb-wrap">
+      <button id="pb-l" class="pb-nav" type="button" aria-label="Scroll project tabs left" title="Scroll tabs left" tabindex="-1" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5"/></svg></button>
+      <div id="pb-tabs" role="tablist" aria-label="Open projects"></div>
+      <button id="pb-r" class="pb-nav" type="button" aria-label="Scroll project tabs right" title="Scroll tabs right" tabindex="-1" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg></button>
+    </div>
     <button id="pb-add" class="ib" type="button" aria-label="New project" title="New project (Ctrl+Alt+T)">+</button>
-    <button id="pb-all" class="pb-all" type="button" aria-haspopup="true" aria-expanded="false" title="All projects">All Projects <span aria-hidden="true">▾</span></button>
-    <div id="pb-menu" role="menu" aria-label="All projects" hidden></div>
-    <div id="pb-err" role="alert" hidden></div>
-  </div>
+    <div class="tb-drag sp pywebview-drag-region"></div>
+    <span id="crumb" hidden></span>
+    <button id="pb-all" class="pb-all" type="button" aria-haspopup="true" aria-expanded="false" title="All projects"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="5" height="5"/><rect x="9" y="2" width="5" height="5"/><rect x="2" y="9" width="5" height="5"/><circle cx="11.5" cy="11.5" r="2.5"/><path d="m13.4 13.4 1.8 1.8"/></svg><span class="lbl">All Projects</span></button>
+    <div class="tb-tools">
+      <span class="acts lay" role="group" aria-label="Layout"><button id="lay-explorer" class="ib" aria-pressed="true" aria-label="Explorer" title="Hide Explorer (Mod+B)"><i data-i="layout-left"></i></button><button id="lay-bottom" class="ib" aria-pressed="true" aria-label="Panel" title="Hide panel (Mod+J)"><i data-i="layout-bottom"></i></button><button id="lay-results" class="ib" aria-pressed="true" aria-label="Output" title="Hide Output (Mod+Alt+B)"><i data-i="layout-right"></i></button></span>
+      <button id="theme" class="ib" aria-label="Switch theme"></button>
+      <span id="runinfo" class="pill" data-s="idle" role="status"><i class="dot"></i><span id="runtxt">Idle</span></span>
+    </div>
+    <div id="wc" class="wc" role="group" aria-label="Window controls" hidden>
+      <button id="wc-min" type="button" aria-label="Minimize" title="Minimize"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M0 5.5h10"/></svg></button>
+      <button id="wc-max" type="button" aria-label="Maximize" title="Maximize"><svg class="ic-max" viewBox="0 0 10 10" aria-hidden="true"><rect x=".5" y=".5" width="9" height="9"/></svg><svg class="ic-res" viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 2.5v-2h7v7h-2"/><rect x=".5" y="2.5" width="7" height="7"/></svg></button>
+      <button id="wc-close" type="button" class="close" aria-label="Close" title="Close"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="m.5.5 9 9m0-9-9 9"/></svg></button>
+    </div>
+  </header>
+  <div id="pb-menu" role="menu" aria-label="All projects" hidden></div>
+  <div id="pb-err" role="alert" hidden></div>
   <main id="main">
     <aside id="explorer" aria-label="Explorer">
       <div class="bar"><span>Explorer</span><span class="acts"><button id="new-file" class="ib" title="New file (Alt+N)" aria-label="New file"><i data-i="file-plus"></i></button><button id="new-dir" class="ib" title="New folder (Alt+Shift+N)" aria-label="New folder"><i data-i="folder-plus"></i></button><button id="refresh" class="ib" title="Refresh explorer" aria-label="Refresh explorer"><i data-i="refresh"></i></button><button id="collapse" class="ib" title="Collapse all folders" aria-label="Collapse all folders"><i data-i="collapse"></i></button><button id="hide-explorer" class="ib" title="Hide Explorer (Mod+B)" aria-label="Hide Explorer"><i data-i="chev" class="rot180"></i></button></span></div>

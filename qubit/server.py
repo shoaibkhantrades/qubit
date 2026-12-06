@@ -637,8 +637,51 @@ def _wait_ready(uv_server, thread, port: int, timeout: float = 15.0) -> bool:
     return uv_server.started
 
 
+class WindowApi:
+    """JS bridge for the frameless title bar (window.pywebview.api.*). Only the public methods are exposed; the window handle is kept
+    in a private attribute so pywebview does not walk into it."""
+
+    def __init__(self) -> None:
+        self._window = None
+        self._max = False
+
+    def _bind(self, window) -> None:
+        self._window = window
+
+    def minimize(self) -> None:
+        if self._window is not None:
+            self._window.minimize()
+
+    def is_maximized(self) -> bool:
+        native = getattr(self._window, "native", None)  # WinForms form: also notices Win+Up / edge snapping, which we did not trigger ourselves
+        if native is not None:
+            try:
+                self._max = str(native.WindowState).endswith("Maximized")
+            except Exception:
+                pass  # other GUI backend / cross-thread refusal: keep the flag we maintain
+        return self._max
+
+    def toggle_maximize(self) -> bool:
+        """Maximize, or restore when already maximized. Returns the new state (True = maximized)."""
+        if self._window is None:
+            return False
+        if self.is_maximized():
+            self._window.restore()
+            self._max = False
+        else:
+            self._window.maximize()
+            self._max = True
+        return self._max
+
+    def close(self) -> None:
+        """destroy() ends webview.start(); serve() then runs the normal shutdown (stop children, uvicorn lifespan)."""
+        if self._window is not None:
+            self._window.destroy()
+
+
 def _open_window(url: str) -> bool:
-    """Show Qubit in a native pywebview window; blocks until the window is closed. False = no GUI available (caller falls back)."""
+    """Show Qubit in a native pywebview window; blocks until the window is closed. False = no GUI available (caller falls back).
+    The window is frameless (the page draws its own title bar); QUBIT_NATIVE_FRAME=1 restores the native frame."""
     try:
         import webview
     except Exception as e:  # ImportError, or a GUI backend that fails while importing
@@ -647,7 +690,12 @@ def _open_window(url: str) -> bool:
     try:
         store = ROOT / ".qubit" / "webview"  # fixed profile dir: localStorage (theme/tabs/layout) survives restarts
         store.mkdir(parents=True, exist_ok=True)
-        webview.create_window("Qubit", url, width=1440, height=900, min_size=(900, 600), resizable=True)
+        native = os.environ.get("QUBIT_NATIVE_FRAME") == "1"
+        api = None if native else WindowApi()  # no bridge with the native frame: the page then keeps its own window buttons hidden
+        win = webview.create_window("Qubit", url, width=1440, height=900, min_size=(900, 600), resizable=True,
+                                    frameless=not native, easy_drag=False, js_api=api)
+        if api is not None:
+            api._bind(win)
         webview.start(private_mode=False, storage_path=str(store))
         return True
     except Exception as e:  # headless box, missing WebView2/GTK/Qt runtime, ...
