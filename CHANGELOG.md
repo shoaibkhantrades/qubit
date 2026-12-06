@@ -5,6 +5,8 @@ All notable changes. Versions follow [semver](https://semver.org); the version l
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-06
+
 ### Added
 
 - **GitHub polish.** New README (banner, badges, install, tour, feature grid, gallery, FAQ, limitations), `docs/img/banner.svg`, `docs/README.md`,
