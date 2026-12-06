@@ -67,6 +67,12 @@ def fs_errors(action: str):
         raise HTTPException(400, f"Cannot {action}: {e.strerror or e}")
 
 
+def _copy_skip(d, names) -> set:
+    """copytree filter: never follow a symlink/junction inside a copied folder (it could point outside the workspace)."""
+    return {n for n in names if n == "__pycache__" or n.endswith(".qubit-tmp") or os.path.islink(os.path.join(d, n))
+            or (hasattr(os.path, "isjunction") and os.path.isjunction(os.path.join(d, n)))}
+
+
 def reveal(p: Path) -> None:
     """Show a workspace path in the OS file manager (selects it when it is a file)."""
     if os.name == "nt":
@@ -225,7 +231,7 @@ def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, fr
             raise HTTPException(400, "cannot copy a folder into itself")
         with fs_errors("copy"):
             d.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(s, d, symlinks=False, ignore=shutil.ignore_patterns("__pycache__", "*.qubit-tmp")) if s.is_dir() else shutil.copy2(s, d)
+            shutil.copytree(s, d, ignore=_copy_skip) if s.is_dir() else shutil.copy2(s, d)
         return {"ok": True}
 
     @app.post("/api/reveal")

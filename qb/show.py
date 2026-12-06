@@ -67,7 +67,7 @@ def _json(o):
 # ---- kind "echarts": the option is DATA (pure JSON). No functions, no custom drawing: validated here, scrubbed again in the viewer ----
 EC_TOP = {"title", "tooltip", "legend", "grid", "xAxis", "yAxis", "polar", "radiusAxis", "angleAxis", "radar", "calendar", "parallel", "parallelAxis", "series", "color", "backgroundColor",
           "textStyle", "visualMap", "dataset", "dataZoom", "aria", "animation", "animationDuration", "animationDurationUpdate", "animationEasing", "progressive", "progressiveThreshold", "useUTC"}
-EC_TYPES = {"graph", "tree", "treemap", "sankey", "line", "bar", "scatter", "effectScatter", "pie", "heatmap", "pictorialBar", "themeRiver", "sunburst", "funnel", "gauge", "radar", "boxplot", "candlestick", "parallel", "lines"}
+EC_TYPES = {"graph", "tree", "treemap", "sankey", "line", "bar", "scatter", "effectScatter", "pie", "heatmap", "pictorialBar", "themeRiver", "sunburst", "funnel", "gauge", "radar", "boxplot", "candlestick", "parallel"}  # no "lines": its default tooltip is an XSS sink in ECharts < 6.1 (CVE-2026-45249)
 EC_BAD_KEYS = {"renderItem", "graphic", "toolbox", "brush"}  # custom drawing / remote images / UI that writes files: named renderers live in the frontend instead
 EC_SYM = {"symbol", "edgeSymbol", "icon"}  # keys whose strings may be image://<url> (a network request)
 EC_MAX_BYTES = 64_000_000

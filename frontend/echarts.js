@@ -15,7 +15,8 @@ export function paint(o, read, key = '') { // "@gain" -> colour, only under keys
 export function scrub(o, key = '', depth = 0) { // defence in depth (qb.show validates too): no remote image symbols, no graphic / renderItem; mutates and returns o
   if (typeof o === 'string') return SYM.test(key) && IMG.test(o) ? 'none' : o;
   if (depth > 40) throw new Error('option is nested too deeply');
-  if (Array.isArray(o)) { for (let i = 0; i < o.length; i++) o[i] = scrub(o[i], key, depth + 1); return o; }
+  if (key === 'series' && o?.type === 'lines') return null; // CVE-2026-45249: the lines tooltip renders names as HTML in ECharts < 6.1
+  if (Array.isArray(o)) { if (key === 'series') o = o.filter((s) => s?.type !== 'lines'); for (let i = 0; i < o.length; i++) o[i] = scrub(o[i], key, depth + 1); return o; }
   if (o && typeof o === 'object') for (const k in o) { if (BAD.has(k)) delete o[k]; else o[k] = scrub(o[k], k, depth + 1); }
   return o;
 }

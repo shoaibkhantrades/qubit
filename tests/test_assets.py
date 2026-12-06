@@ -82,3 +82,13 @@ def test_wrong_extract_path(tmp_path):
 def test_unsupported_integrity():
     with pytest.raises(assets.AssetError):
         assets.verify(b"x", "sha1-abc")
+
+
+def test_every_asset_is_locked():
+    """P9b: every pinned frontend library has a committed sha512, so a fresh install never trusts npm metadata on first use."""
+    import json
+    from qubit import CONFIG
+    cfg, lock = (json.loads((CONFIG / f).read_text("utf-8")) for f in ("assets.json", "assets.lock.json"))
+    missing = [f"{n}@{s['version']}" for n, s in cfg.items() if f"{n}@{s['version']}" not in lock]
+    assert not missing, f"run `uv run qubit assets` and commit config/assets.lock.json: {missing}"
+    assert all(v["integrity"].startswith("sha512-") and v["tarball"].startswith("https://registry.npmjs.org/") for v in lock.values())

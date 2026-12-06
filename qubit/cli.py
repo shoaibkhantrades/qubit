@@ -1,5 +1,6 @@
-"""qubit CLI: start | doctor | update | version | assets | data (thin wrapper over qb.data) | sweep-bench."""
-import argparse, importlib.metadata as md, json, shutil, socket, subprocess, sys, tempfile
+"""qubit CLI: start | doctor | update | uninstall | version | assets | data (thin wrapper over qb.data) | sweep-bench."""
+import argparse, importlib.metadata as md, json, os, shutil, socket, subprocess, sys, tempfile
+from pathlib import Path
 
 from . import CONFIG, ROOT, VENDOR, WORKSPACE, __version__, assets
 
@@ -64,6 +65,7 @@ def cmd_doctor(_=None) -> int:
 
 
 def cmd_update(_=None) -> int:
+    old = __version__
     for c in (["git", "pull", "--ff-only"], ["uv", "sync"]):
         try:
             failed = subprocess.call(c, cwd=ROOT)
@@ -73,7 +75,58 @@ def cmd_update(_=None) -> int:
             print(f"ERROR: '{' '.join(c)}' failed. Fix the error above and re-run.\n"
                   "On Windows, if a file is in use, run instead: uv run python -m qubit update")
             return 1
-    return cmd_assets()
+    rc = cmd_assets()
+    new = subprocess.run([sys.executable, "-c", "import qubit; print(qubit.__version__)"], cwd=ROOT, capture_output=True, text=True).stdout.strip() or "?"
+    print(f"qubit {old} -> {new}" if new != old else f"qubit {old} (already the latest on this branch)")
+    return rc
+
+
+def _size(p: Path) -> str:
+    n = sum(f.stat().st_size for f in p.rglob("*") if f.is_file() and not f.is_symlink()) if p.is_dir() else 0
+    return f"{n / 1e6:,.0f} MB"
+
+
+def uninstall(root: Path, data: Path, sweeps: Path, yes=False, with_data=False, ask=input, win=os.name == "nt") -> int:
+    """Remove what install.sh/install.ps1 created (.venv, .qubit). Data and sweeps only after their own confirmation and only
+    when they live inside the project folder; workspace/ and the source are never touched (delete the folder yourself)."""
+    root = root.resolve()
+    inside = lambda p: p.resolve() != root and root in p.resolve().parents
+    tool = [p for p in (root / ".venv", root / ".qubit") if p.is_dir()]
+    print("Qubit uninstall. This removes:" if tool else "Nothing installed to remove (.venv/.qubit not found).")
+    for p in tool:
+        print(f"  {p}  ({_size(p)})")
+    if tool and not yes and ask("Type 'yes' to continue: ").strip().lower() != "yes":
+        print("Cancelled. Nothing was removed.")
+        return 1
+    extra = []
+    for label, p in (("market data", data), ("sweep results", sweeps)):
+        if not p.is_dir():
+            continue
+        if not inside(p):
+            print(f"Kept {label} at {p} (outside the project folder: delete it yourself if you want).")
+        elif (with_data if yes else ask(f"Also delete your {label} at {p} ({_size(p)})? [y/N] ").strip().lower() in ("y", "yes")):
+            extra.append(p)
+        else:
+            print(f"Kept {label}: {p}")
+    venv_later = None
+    for p in tool + extra:
+        if win and p.name == ".venv":
+            venv_later = p  # Windows: the running python.exe lives in .venv and is locked until this process exits
+            continue
+        shutil.rmtree(p, ignore_errors=True)
+        print(("removed  " if not p.exists() else "PARTLY removed (files in use?)  ") + str(p))
+    print(f"\nYour code in {root / 'workspace'} and the project folder are kept.")
+    if venv_later:
+        print(f"Last step (Windows, after this command exits), in PowerShell:\n  Remove-Item -Recurse -Force \"{venv_later}\"")
+    print(f"To remove everything, delete the folder {root}. uv stays installed (remove it with: uv self uninstall).")
+    return 0
+
+
+def cmd_uninstall(a) -> int:
+    from qb.data import store
+    data = store.root()
+    sweeps = Path(os.environ["QB_SWEEP_DIR"]) if os.environ.get("QB_SWEEP_DIR") else data.parent / "sweeps"
+    return uninstall(ROOT, data, sweeps, a.yes, a.data)
 
 
 def _bar(done, total, label):
@@ -154,6 +207,9 @@ def main(argv=None) -> None:
     for n, h in (("doctor", "check the installation"), ("update", "git pull + uv sync + assets"),
                  ("assets", "download/verify frontend libraries"), ("version", "print version")):
         sub.add_parser(n, help=h)
+    un = sub.add_parser("uninstall", help="remove .venv and .qubit (asks first; data/sweeps only with their own yes)")
+    un.add_argument("--yes", action="store_true", help="do not ask (data/sweeps are kept unless --data is given too)")
+    un.add_argument("--data", action="store_true", help="with --yes: also delete data/ and sweeps/ inside the project folder")
     sb = sub.add_parser("sweep-bench", help="variants/s of the sweep engine on this machine (nothing is stored)")
     sb.add_argument("--variants", type=int, default=20_000)
     sb.add_argument("--bars", type=int, default=17_520, help="synthetic bars (default 2 years of 1h)")
@@ -182,4 +238,4 @@ def main(argv=None) -> None:
     q.add_argument("--refresh", action="store_true")
     a = ap.parse_args(argv)
     sys.exit({"start": cmd_start, "doctor": cmd_doctor, "update": cmd_update, "assets": cmd_assets, "data": cmd_data,
-              "version": cmd_version, "sweep-bench": cmd_sweep_bench}[a.cmd or "start"](a))
+              "version": cmd_version, "sweep-bench": cmd_sweep_bench, "uninstall": cmd_uninstall}[a.cmd or "start"](a))

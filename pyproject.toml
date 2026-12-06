@@ -1,7 +1,8 @@
 [project]
 name = "qubit"
-version = "0.1.0"
+version = "1.0.0"
 description = "Local, free, cross-platform quant research environment"
+urls = { Homepage = "https://github.com/shoaibkhantrades/qubit" }
 readme = "README.md"
 license = { text = "MIT" }
 # Python 3.12: numpy, numba (>=0.59), duckdb, polars and pyarrow ship wheels for it on Windows/macOS/Linux,

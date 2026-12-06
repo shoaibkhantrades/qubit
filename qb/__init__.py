@@ -1,8 +1,11 @@
-"""qb: user-facing research library (data, analysis, charts, backtest, optimize). Phase 2: qb.show result protocol."""
+"""qb: user-facing research library (data, research functions, charts, backtest, sweep, verify) and the qb.show result protocol."""
 import os
 from typing import TYPE_CHECKING
 
-__version__ = "0.1.0"
+try:
+    from qubit import __version__  # one version for the whole project: pyproject.toml
+except ImportError:  # qb copied without the qubit package
+    __version__ = "0+unknown"
 RUN_DIR = os.environ.get("QB_RUN_DIR")  # per-run folder set by the Qubit runner (result protocol, see qb/show.py)
 from .show import clear, d3, echarts, html, image, metrics, plot, progress, show, table, text  # noqa: E402,F401
 

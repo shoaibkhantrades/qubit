@@ -5,6 +5,7 @@ pytest.importorskip("httpx")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from qubit.server import create_app  # noqa: E402
+from starlette.websockets import WebSocketDisconnect  # noqa: E402
 
 PORT, TOKEN = 8765, "test-token"
 H = {"X-Qubit-Token": TOKEN}
@@ -123,3 +124,33 @@ def test_ws_rejects_bad_token_and_runs_script(client):
             msgs.append(ws.receive_json())
     assert msgs[-1]["code"] == 0
     assert "from ws" in "".join(m.get("data", "") for m in msgs)
+
+
+def test_copy_folder_skips_symlinks(client, tmp_path):
+    """P9b security: a symlink inside a copied folder must not pull a file from outside the workspace into it."""
+    import os
+    secret = tmp_path / "secret.txt"
+    secret.write_text("outside", encoding="utf-8")
+    (client.ws / "f").mkdir()
+    (client.ws / "f" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    try:
+        os.symlink(secret, client.ws / "f" / "link.txt")
+    except (OSError, NotImplementedError):
+        pytest.skip("cannot create symlinks here (Windows without developer mode)")
+    assert client.post("/api/copy", json={"src": "f", "dst": "g"}, headers=H).status_code == 200
+    assert (client.ws / "g" / "a.py").is_file() and not os.path.lexists(client.ws / "g" / "link.txt")
+    assert client.get("/api/file", params={"path": "f/link.txt"}, headers=H).status_code == 400
+
+
+def test_security_headers_and_ws_origin(client):
+    r = client.get("/api/tree", headers=H)
+    assert r.headers["referrer-policy"] == "no-referrer" and r.headers["x-content-type-options"] == "nosniff"
+    assert client.get("/", params={"t": TOKEN}, headers={"Host": f"rebind.example:{PORT}"}).status_code == 403  # DNS rebinding
+    host = {"host": f"127.0.0.1:{PORT}"}
+    with client.websocket_connect(f"/ws?token={TOKEN}", headers={**host, "origin": f"http://127.0.0.1:{PORT}"}) as w:
+        assert w.receive_json()["type"] == "session"  # own origin + token: accepted
+    for path in ("/ws", "/ws/term"):  # cross-site WebSocket hijacking: a foreign Origin is refused even with the token
+        with pytest.raises(WebSocketDisconnect) as e:
+            with client.websocket_connect(f"{path}?token={TOKEN}", headers={**host, "origin": "http://evil.example"}) as w:
+                w.receive_json()
+        assert e.value.code == 1008

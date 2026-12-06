@@ -234,3 +234,19 @@ def test_js_paint_only_colour_keys_and_scrub(tmp_path):
     assert got["color"] == ["#00C2FF", "rgba(22,199,132,0.5)"] and got["xAxis"]["data"] == ["@a", "b"]  # colours resolved, category data untouched
     assert s["data"][0] == {"name": "@mention", "itemStyle": {"color": "#16C784"}, "value": ["@loss"]} and s["label"] == {"color": "#EEEEEE", "formatter": "@x"}
     assert s["symbol"] == "none" and s["edgeSymbol"] == ["none", "none"] and "graphic" not in s and "renderItem" not in s
+
+
+def test_lines_series_refused_cve_2026_45249(tmp_path):
+    """P9b: ECharts < 6.1 renders `lines` data names as HTML in the default tooltip; the type is refused in Python and dropped in the viewer."""
+    with pytest.raises(ValueError, match="not supported"):
+        check_option({"series": [{"type": "lines", "data": [{"name": "<img src=x onerror=alert(1)>", "coords": [[0, 0], [1, 1]]}]}]})
+    if not shutil.which("node"):
+        pytest.skip("node not installed")
+    (tmp_path / "tokens.mjs").write_text((ROOT / "frontend" / "tokens.js").read_text("utf-8"), "utf-8")
+    (tmp_path / "echarts.mjs").write_text((ROOT / "frontend" / "echarts.js").read_text("utf-8").replace("'/static/tokens.js'", "'./tokens.mjs'"), "utf-8")
+    (tmp_path / "t.mjs").write_text("import { scrub } from './echarts.mjs';\n"
+                                    "const a = scrub({series: [{type: 'lines'}, {type: 'bar'}]}), b = scrub({series: {type: 'lines'}});\n"
+                                    "console.log(JSON.stringify([a.series, b.series]));", "utf-8")
+    r = subprocess.run(["node", "t.mjs"], cwd=tmp_path, capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout) == [[{"type": "bar"}], None]

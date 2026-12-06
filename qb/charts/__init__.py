@@ -125,9 +125,6 @@ class Chart:
 def chart(name, family, roles, lib="plotly", title=None, sample=None, opts=(), tier="A", desc=None):
     """Register a builder `fn(df, roles, opts) -> plotly spec dict` (df = polars DataFrame, roles = {role: column | [columns]}, opts = validated
     options). `sample()` -> (df, kwargs) synthetic demo used by the gallery, tests and docs. Builders may normalise `roles` in place."""
-    clash = {x.split(":")[0].rstrip("?*") for x in roles.split()} & {"id", "title", "tab", "height", "editable", "type", "data"}
-    if clash:
-        raise ValueError(f"chart {name!r}: role name(s) {sorted(clash)} collide with qb.chart() parameters, rename them")
     def deco(fn):
         CHARTS[name] = Chart(fn, name, family, roles, lib, title, sample, opts, tier, desc)
         return fn
@@ -400,7 +397,8 @@ def catalog_md():
     ready, plan = d.filter(d["status"] == "ready"), d.filter(d["status"] == "planned")
     lines = ["| type | family | roles | what |", "|---|---|---|---|"] + [f"| `{t}` | {f} | `{r}` | {x} |" for t, f, r, x in ready.select("type", "family", "roles", "description").rows()]
     for tier, lib in (("B", "Plotly exotic"), ("C", "ECharts"), ("D", "D3/map")):
-        lines.append(f"\nPlanned, tier {tier} ({lib}): " + ", ".join(plan.filter(plan["tier"] == tier)["type"].to_list()))
+        if names := plan.filter(plan["tier"] == tier)["type"].to_list():
+            lines.append(f"\nPlanned, tier {tier} ({lib}): " + ", ".join(names))
     return "\n".join(lines)
 
 

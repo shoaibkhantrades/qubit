@@ -184,14 +184,14 @@ def face_rows(ids, rows, max_faces):
 FACE_FEATURES = ("face width", "face height", "eye size", "eye spacing", "pupil size", "brow slant", "nose length", "mouth width", "smile", "mouth height")
 
 
-@chart("chernoff", "comparison", "label:cat cols:num*", lib="d3", tier="D", opts=("ncols",), sample=lambda: (_faces(), {"label": "id", "cols": ["a", "b", "c", "d", "e", "f"]}))
+@chart("chernoff", "comparison", "id:cat cols:num*", lib="d3", tier="D", opts=("ncols",), sample=lambda: (_faces(), {"id": "id", "cols": ["a", "b", "c", "d", "e", "f"]}))
 def chernoff(df, r, o):
     """Chernoff faces: one face per row, 2-10 numeric columns drive face width, face height, eye size, eye spacing, pupil size, brow slant, nose length, mouth width, smile, mouth height (in that order; each column min-max scaled over the faces shown). A caricature for spotting similar / odd rows, not a precise chart; the key is printed under the faces. At most `top` (default 48) rows (badge `sampled`)."""
     cols = list(r["cols"])
     if not 2 <= len(cols) <= len(FACE_FEATURES):
         raise ValueError(f"chernoff needs 2 to {len(FACE_FEATURES)} numeric columns (cols=[...]), got {len(cols)}")
-    d = clean(df, [r["label"]] + cols)
-    ids, rows, tot = face_rows(lab(d[r["label"]]), d.select(cols).rows(), _n(o, "top", 48, 1, 200))
+    d = clean(df, [r["id"]] + cols)
+    ids, rows, tot = face_rows(lab(d[r["id"]]), d.select(cols).rows(), _n(o, "top", 48, 1, 200))
     return _pay("chernoff", {"ids": ids, "features": cols, "face": list(FACE_FEATURES[:len(cols)]), "v": rows}, o, ("ncols",), sampled=[tot, len(ids)] if len(ids) < tot else None)
 
 
