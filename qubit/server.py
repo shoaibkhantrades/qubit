@@ -1,5 +1,5 @@
 """Qubit local server: FastAPI + WebSocket. Loopback only; Host/Origin checked; token required."""
-import asyncio, atexit, hashlib, mimetypes, os, secrets, shutil, signal, socket, subprocess, sys, webbrowser
+import asyncio, atexit, hashlib, mimetypes, os, secrets, shutil, signal, socket, subprocess, sys, threading, time, webbrowser
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 
@@ -481,7 +481,39 @@ def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, fr
     return app
 
 
-def serve(port: int = 0, open_browser: bool = True, workspace: Path = WORKSPACE) -> None:
+def _wait_ready(uv_server, thread, port: int, timeout: float = 15.0) -> bool:
+    """Block until uvicorn is accepting connections on 127.0.0.1:<port> (or the server thread died / timeout)."""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end and thread.is_alive():
+        if uv_server.started:
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
+                return True
+            except OSError:
+                pass
+        time.sleep(0.05)
+    return uv_server.started
+
+
+def _open_window(url: str) -> bool:
+    """Show Qubit in a native pywebview window; blocks until the window is closed. False = no GUI available (caller falls back)."""
+    try:
+        import webview
+    except Exception as e:  # ImportError, or a GUI backend that fails while importing
+        print(f"Desktop window unavailable (pywebview: {e}). Falling back to your web browser.", flush=True)
+        return False
+    try:
+        store = ROOT / ".qubit" / "webview"  # fixed profile dir: localStorage (theme/tabs/layout) survives restarts
+        store.mkdir(parents=True, exist_ok=True)
+        webview.create_window("Qubit", url, width=1440, height=900, min_size=(900, 600), resizable=True)
+        webview.start(private_mode=False, storage_path=str(store))
+        return True
+    except Exception as e:  # headless box, missing WebView2/GTK/Qt runtime, ...
+        print(f"Could not start the desktop window ({type(e).__name__}: {e}). Falling back to your web browser.", flush=True)
+        return False
+
+
+def serve(port: int = 0, open_browser: bool = True, workspace: Path = WORKSPACE, use_browser: bool = False) -> None:
     token = secrets.token_urlsafe(24)
     sock = None
     for p in (port or 8765, 0):  # preferred port first, else any free port
@@ -496,7 +528,7 @@ def serve(port: int = 0, open_browser: bool = True, workspace: Path = WORKSPACE)
             s.close()
     if sock is None:
         sys.exit("ERROR: cannot bind any port on 127.0.0.1")
-    sock.listen(128)  # listening before the browser opens: early connections queue instead of failing
+    sock.listen(128)  # listening before the window/browser opens: early connections queue instead of failing
     port = sock.getsockname()[1]
     app = create_app(workspace, token, port)
     kill_children_on_exit()
@@ -504,6 +536,29 @@ def serve(port: int = 0, open_browser: bool = True, workspace: Path = WORKSPACE)
         signal.signal(signal.SIGHUP, lambda *_: (app.state.runner.stop(), os._exit(0)))
     url = f"http://127.0.0.1:{port}/?t={token}"
     print(f"Qubit {__version__} running at {url}\nPress Ctrl+C to stop.", flush=True)
-    if open_browser:
-        webbrowser.open(url)
-    uvicorn.Server(uvicorn.Config(app, log_level="warning", ws_max_size=1_000_000, server_header=False)).run(sockets=[sock])
+
+    uv_server = uvicorn.Server(uvicorn.Config(app, log_level="warning", ws_max_size=1_000_000, server_header=False))
+    thread = threading.Thread(target=uv_server.run, kwargs={"sockets": [sock]}, name="qubit-uvicorn", daemon=True)
+    thread.start()
+    try:
+        if not _wait_ready(uv_server, thread, port):
+            sys.exit("ERROR: the Qubit server did not start")
+        if open_browser:
+            if use_browser or not _open_window(url):
+                webbrowser.open(url)
+                while thread.is_alive():  # browser mode: serve until Ctrl+C
+                    thread.join(0.5)
+        else:
+            while thread.is_alive():  # --no-browser: just serve until Ctrl+C
+                thread.join(0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:  # window closed / Ctrl+C: stop children, then let uvicorn run its lifespan shutdown (also kills terminals)
+        uv_server.should_exit = True
+        try:
+            app.state.runner.stop()
+            app.state.session.kill()
+        except Exception:
+            pass
+        thread.join(5)
+        sock.close()

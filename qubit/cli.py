@@ -15,7 +15,7 @@ def _cfg() -> dict:
 
 def cmd_start(a) -> int:
     from .server import serve  # imported lazily so `doctor` works even if fastapi is missing
-    serve(getattr(a, "port", 0), not getattr(a, "no_browser", False))
+    serve(getattr(a, "port", 0), open_browser=not getattr(a, "no_browser", False), use_browser=getattr(a, "browser", False))
     return 0
 
 
@@ -265,9 +265,10 @@ def main(argv=None) -> None:
             s.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(prog="qubit", description="Qubit: local quant research environment")
     sub = ap.add_subparsers(dest="cmd")
-    st = sub.add_parser("start", help="start the server and open the browser")
+    st = sub.add_parser("start", help="start the server and open the desktop window")
     st.add_argument("--port", type=int, default=0, help="preferred port (default: 8765, else any free port)")
-    st.add_argument("--no-browser", action="store_true")
+    st.add_argument("--no-browser", action="store_true", help="start the server only (no window, no browser)")
+    st.add_argument("--browser", action="store_true", help="open in default web browser instead of desktop window")
     for n, h in (("doctor", "check the installation"), ("update", "update to the newest release (git checkout: git pull)"),
                  ("assets", "download/verify frontend libraries")):
         sub.add_parser(n, help=h)
