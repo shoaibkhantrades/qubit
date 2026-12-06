@@ -27,6 +27,13 @@
     <button id="theme" class="ib" aria-label="Switch theme"></button>
     <span id="runinfo" class="pill" data-s="idle" role="status"><i class="dot"></i><span id="runtxt">Idle</span></span>
   </header>
+  <div id="project-bar">
+    <div id="pb-tabs" role="tablist" aria-label="Open projects"></div>
+    <button id="pb-add" class="ib" type="button" aria-label="New project" title="New project (Ctrl+Alt+T)">+</button>
+    <button id="pb-all" class="pb-all" type="button" aria-haspopup="true" aria-expanded="false" title="All projects">All Projects <span aria-hidden="true">▾</span></button>
+    <div id="pb-menu" role="menu" aria-label="All projects" hidden></div>
+    <div id="pb-err" role="alert" hidden></div>
+  </div>
   <main id="main">
     <aside id="explorer" aria-label="Explorer">
       <div class="bar"><span>Explorer</span><span class="acts"><button id="new-file" class="ib" title="New file (Alt+N)" aria-label="New file"><i data-i="file-plus"></i></button><button id="new-dir" class="ib" title="New folder (Alt+Shift+N)" aria-label="New folder"><i data-i="folder-plus"></i></button><button id="refresh" class="ib" title="Refresh explorer" aria-label="Refresh explorer"><i data-i="refresh"></i></button><button id="collapse" class="ib" title="Collapse all folders" aria-label="Collapse all folders"><i data-i="collapse"></i></button><button id="hide-explorer" class="ib" title="Hide Explorer (Mod+B)" aria-label="Hide Explorer"><i data-i="chev" class="rot180"></i></button></span></div>

@@ -8,13 +8,13 @@ import { ctxMenu, bindContext } from '/static/ctxmenu.js';
 import { initEditorOptions } from '/static/editopts.js';
 import { initTabs } from '/static/tabs.js';
 import { initPanelMenus, lsGet, lsSet } from '/static/panelmenus.js';
-import { api as pfetch, withProject, loadProjects } from '/static/projects.js';
+import { api as pfetch, withProject, loadProjects, initProjectBar } from '/static/projects.js';
 if (!window.Terminal || !window.FitAddon || !window.require) {
   document.body.innerHTML = '<pre class="fatal">Frontend libraries are missing.\nRun:  uv run qubit assets   (or: bash install.sh)\nThen reload this page.</pre>';
   throw new Error('vendor libraries missing');
 }
 const TOKEN = $('meta[name=qubit-token]').content;
-await loadProjects(); // active project id (server-remembered, else "default") must be known before the first scoped request / WebSocket
+await loadProjects(); await initProjectBar(); // active project id (server-remembered, else "default") must be known before the first scoped request / WebSocket
 const root = document.documentElement;
 const bc = new BroadcastChannel('qubit-results'); // live mirror for the pop-out Output window (same origin only)
 
