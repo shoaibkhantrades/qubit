@@ -1,6 +1,6 @@
 // Qubit frontend: project plumbing (Step 1.4a). Holds the active project id and attaches it to every scoped request.
 // REST: api() adds the X-Qubit-Project header. WebSocket / <a href> / window.open / img+iframe src cannot send headers: use withProject(url).
-// An empty id keeps the legacy (unscoped) behaviour. /api/projects*, /api/assets* and /api/health are global and never get the project.
+// An empty id keeps the legacy (unscoped) behaviour. Step 1.4e-2 (bottom half of this file): pinned tabs, colour labels, tab context menu, reopen closed tab, project switcher, hover card, MRU cycling. /api/projects*, /api/assets* and /api/health are global and never get the project.
 import { toast } from '/static/ui.js';
 export const state = { list: [], active: '' };
 export const getActive = () => state.active;
@@ -100,13 +100,16 @@ async function call(key, arg, body) { // JSON request to a ROUTES entry; returns
 }
 
 const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }; // textContent only: project names are never parsed as HTML
-const nameOf = (id) => state.list.find((p) => p?.id === id)?.name || id;
+const projOf = (id) => state.list.find((p) => p?.id === id);
+const nameOf = (id) => projOf(id)?.name || id;
 const sel = (id) => `[data-id="${CSS.escape(id)}"]`;
 let bar, app, strip, wrapEl, navL, navR, menu, menuBtn, errBox, inited = false, winInited = false;
 let open = [], running = new Set(), runsMissing = false, polling = false, menuOpen = false, saveChain = Promise.resolve();
+// Step 1.4e-2: pinned = subset of open (always the leftmost tabs) | closed = closed project ids, newest last, max MAX_CLOSED | mru = most recently used first | listAt = last project list refresh
+let pinned = new Set(), closed = [], mru = [], listAt = 0;
 
 function persist() { // open tabs + active id -> desktop_state; serialized so the last write wins
-  const body = { open: [...open], active: state.active || null };
+  const body = { open: [...open], active: state.active || null, pinned: open.filter((id) => pinned.has(id)), closed_stack: [...closed] };
   saveChain = saveChain.then(() => call('state', undefined, body)).catch((e) => console.warn('Qubit: could not save the open project tabs:', e.message));
 }
 async function reloadList() { // GET /api/projects -> state.list
@@ -114,6 +117,7 @@ async function reloadList() { // GET /api/projects -> state.list
   if (!r.ok) throw new Error(r.statusText);
   const j = await r.json();
   state.list = Array.isArray(j) ? j : Array.isArray(j?.projects) ? j.projects : [];
+  listAt = Date.now();
 }
 
 function showErr(anchor, msg) { // one inline error bubble under the bar, aligned to the input it belongs to
@@ -125,9 +129,11 @@ function showErr(anchor, msg) { // one inline error bubble under the bar, aligne
 
 function tabEl(id) {
   const name = nameOf(id), t = mk('div', 'pb-tab'), x = mk('button', 'x', '×');
-  t.dataset.id = id; t.setAttribute('role', 'tab'); t.title = name;
+  t.dataset.id = id; t.setAttribute('role', 'tab'); t.setAttribute('aria-label', name); // no native title: the hover card (Step 1.4e-2) shows the details
   x.type = 'button'; x.tabIndex = -1; x.setAttribute('aria-label', 'Close tab'); x.title = 'Close tab (Ctrl+Alt+W)';
-  t.append(mk('i', 'dot'), mk('span', 'nm', name), x);
+  t.append(mk('i', 'dot'));
+  if (pinned.has(id)) { t.classList.add('pinned'); t.append(pinIcon('pinic pin')); } // pinned: icon only (CSS hides the name and the x)
+  t.append(mk('span', 'nm', name), x);
   return t;
 }
 const tabIds = () => [...strip.querySelectorAll('.pb-tab:not(.new)')].map((t) => t.dataset.id);
@@ -139,6 +145,7 @@ function paint() { // classes only (no rebuild): keeps focus and an open rename 
     const on = t.dataset.id === state.active;
     t.classList.toggle('on', on); t.classList.toggle('solo', solo); t.setAttribute('aria-selected', String(on)); t.tabIndex = on ? 0 : -1;
     t.toggleAttribute('data-run', running.has(t.dataset.id));
+    tint(t, projOf(t.dataset.id));
   }
 }
 function render(focusId) {
@@ -162,6 +169,7 @@ function dragDown(e) {
   if (e.button !== 0 || e.target.closest('.x, input')) return;
   const t = e.target.closest('.pb-tab:not(.new)');
   if (!t || open.length < 2 || t.querySelector('input')) return;
+  hoverHide();
   drag = { t, id: t.dataset.id, pid: e.pointerId, x0: e.clientX, left0: t.getBoundingClientRect().left, on: false };
   addEventListener('pointermove', dragMove); addEventListener('pointerup', dragUp); addEventListener('pointercancel', dragUp); addEventListener('keydown', dragKey, true);
 }
@@ -174,12 +182,15 @@ function dragMove(e) {
   }
   const r = strip.getBoundingClientRect();
   if (e.clientX < r.left + 24) strip.scrollLeft -= 14; else if (e.clientX > r.right - 24) strip.scrollLeft += 14; // edge auto-scroll
-  const t = drag.t, w = t.offsetWidth, want = Math.max(r.left, Math.min(r.right - w, drag.left0 + e.clientX - drag.x0));
+  const t = drag.t, w = t.offsetWidth, pin = pinned.has(drag.id);
+  let want = Math.max(r.left, Math.min(r.right - w, drag.left0 + e.clientX - drag.x0));
   t.style.transform = '';
-  for (let n = tabsOnly().length; n-- > 0;) { // swap with a neighbour once the dragged centre passes its centre
+  const grp = tabsOnly().filter((x) => pinned.has(x.dataset.id) === pin), lo = grp[0].getBoundingClientRect().left, hi = grp[grp.length - 1].getBoundingClientRect().right; // a tab stays inside its own group: pinned | unpinned
+  want = Math.max(lo, Math.min(hi - w, want));
+  for (let n = tabsOnly().length; n-- > 0;) { // swap with a neighbour of the same group once the dragged centre passes its centre
     const c = want + w / 2, p = t.previousElementSibling, nx = t.nextElementSibling;
-    if (p?.classList.contains('pb-tab') && c < midOf(p)) strip.insertBefore(t, p);
-    else if (nx?.classList.contains('pb-tab') && !nx.classList.contains('new') && c > midOf(nx)) nx.after(t);
+    if (p?.classList.contains('pb-tab') && pinned.has(p.dataset.id) === pin && c < midOf(p)) strip.insertBefore(t, p);
+    else if (nx?.classList.contains('pb-tab') && !nx.classList.contains('new') && pinned.has(nx.dataset.id) === pin && c > midOf(nx)) nx.after(t);
     else break;
   }
   t.style.transform = `translateX(${want - t.getBoundingClientRect().left}px)`;
@@ -202,21 +213,23 @@ function dragEnd(cancel) {
 
 function activate(id) { // open (if needed) and activate; setActive() fires "qubit:project", whose handler repaints + persists
   const added = !open.includes(id);
-  if (added) open.push(id);
+  if (added) { open.push(id); closed = closed.filter((x) => x !== id); } // a reopened project leaves the closed stack
   if (id !== state.active) setActive(id);
   else if (added) { render(); persist(); }
   reveal(id);
 }
-function closeTab(id = state.active) { // closes the tab only; the project stays on disk. The last open tab cannot be closed
-  const i = open.indexOf(id);
-  if (i < 0 || open.length < 2) return;
-  const hadFocus = strip.contains(document.activeElement);
-  open.splice(i, 1);
-  disposeProjectUi(id); // before setActive(): the handler must not park a project that is gone
-  const next = id === state.active ? open[Math.min(i, open.length - 1)] : state.active;
+function closeTabs(ids, keep) { // closes tabs only (projects stay on disk); at least one tab always stays. keep: the tab to activate if the active one is among them
+  const gone = ids.filter((id, k) => open.includes(id) && ids.indexOf(id) === k);
+  if (!gone.length || gone.length >= open.length) return;
+  const wasActive = gone.includes(state.active), i = open.indexOf(state.active), hadFocus = strip.contains(document.activeElement);
+  hoverHide();
+  for (const id of gone) { pushClosed(id); pinned.delete(id); mru = mru.filter((x) => x !== id); disposeProjectUi(id); } // before setActive(): the handler must not park a project that is gone
+  open = open.filter((id) => !gone.includes(id));
+  const next = !wasActive ? state.active : keep && open.includes(keep) ? keep : open[Math.min(Math.max(i, 0), open.length - 1)];
   render(hadFocus ? next : '');
-  if (id === state.active) setActive(next); else persist();
+  if (wasActive) setActive(next); else persist();
 }
+const closeTab = (id = state.active) => closeTabs([id]);
 
 function inlineInput(inp, submit, finish) { // Enter = submit (errors stay inline and keep the field), Esc / blur = cancel
   let busy = false, done = false;
@@ -241,6 +254,7 @@ function startRename(id) {
   const t = strip.querySelector('.pb-tab' + sel(id)), nm = t?.querySelector('.nm');
   if (!nm) return;
   const inp = mk('input', 'rin'), old = nameOf(id);
+  t.classList.add('ren'); // a pinned (icon-only) tab widens while its name is edited
   inp.value = old; inp.setAttribute('aria-label', 'Project name');
   nm.replaceWith(inp); inp.focus(); inp.select();
   inlineInput(inp, async (name) => {
@@ -249,7 +263,7 @@ function startRename(id) {
     if (p) p.name = typeof m?.name === 'string' && m.name ? m.name : name;
   }, (how) => {
     if (how === 'ok') render(id); // names changed: rebuild
-    else { inp.replaceWith(nm); if (how === 'esc') t.focus(); } // cancelled: put the label back in place (no rebuild, so a click on another tab still lands)
+    else { t.classList.remove('ren'); inp.replaceWith(nm); if (how === 'esc') t.focus(); } // cancelled: put the label back in place (no rebuild, so a click on another tab still lands)
   });
 }
 
@@ -285,6 +299,7 @@ async function deleteProject(id) { // existing delete route, then drop its tab (
   const i = open.indexOf(id), wasActive = id === state.active;
   await call('remove', id);
   disposeProjectUi(id, true);
+  pinned.delete(id); closed = closed.filter((x) => x !== id); mru = mru.filter((x) => x !== id);
   state.list = state.list.filter((p) => p?.id !== id);
   await reloadList().catch(() => {}); // sync with disk when possible
   open = open.filter((x) => state.list.some((p) => p?.id === x));
@@ -298,12 +313,12 @@ async function deleteProject(id) { // existing delete route, then drop its tab (
 function toggleMenu(force) {
   menuOpen = force ?? !menuOpen;
   menu.hidden = !menuOpen; menuBtn.setAttribute('aria-expanded', String(menuOpen));
-  if (menuOpen) { showErr(null); renderMenu(); }
+  if (menuOpen) { showErr(null); menuClose(); hoverHide(); renderMenu(); refreshSoon(() => { if (menuOpen && !menu.querySelector('.ask')) renderMenu(); }); }
 }
 function renderMenu(confirmId = '', err = '') {
   menu.replaceChildren();
-  for (const [label, fn] of [['New Project', newProject], ['Open Project…', () => openProjectDialog()]]) { // Step 1.4d-2
-    const b = mk('button', 'pb-act', label); b.type = 'button'; b.onclick = () => { toggleMenu(false); fn(); }; menu.append(b);
+  for (const [label, fn, off, tip] of [['New Project', newProject], ['Open Project…', () => openProjectDialog()], ['Reopen closed tab', reopenClosed, !validClosed().length, 'Ctrl+Shift+T']]) { // Step 1.4d-2 / 1.4e-2
+    const b = mk('button', 'pb-act', label); b.type = 'button'; b.disabled = !!off; if (tip) b.title = tip; b.onclick = () => { toggleMenu(false); fn(); }; menu.append(b);
   }
   menu.append(mk('hr', 'pb-sep'));
   if (!state.list.length) menu.append(mk('div', 'pb-empty', 'No projects'));
@@ -326,6 +341,7 @@ function renderMenu(confirmId = '', err = '') {
     }
     const b = mk('button', 'pb-open'), d = mk('button', 'pb-del', 'Delete');
     b.type = d.type = 'button';
+    const cd = cdot(p); if (cd) b.append(cd);
     b.append(mk('span', 'nm', p.name));
     if (open.includes(p.id)) b.append(mk('span', 'pb-tag', 'open'));
     b.title = p.name;
@@ -369,9 +385,9 @@ async function pollRuns() { // one GET per OPEN project (explicit project overri
 
 // ---- Step 1.4d-2: Open Project modal + the one shared Import Folder flow ----
 const inPywebview = () => typeof window.pywebview?.api?.pick_folder === 'function';
-const when = (iso) => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }); };
+const when = (v) => { const d = dateOf(v); return d ? d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : ''; };
 function metaLine(p) { // whatever /api/projects returns: a file count if present, else the last-modified date
-  const n = ['file_count', 'files_count', 'n_files', 'files'].map((k) => p?.[k]).find((v) => Number.isInteger(v)), d = when(p?.updated_at || p?.created_at);
+  const n = ['file_count', 'files_count', 'n_files', 'files'].map((k) => p?.[k]).find((v) => Number.isInteger(v)), d = when(p?.last_modified ?? (p?.updated_at || p?.created_at));
   return [n != null ? `${n} file${n === 1 ? '' : 's'}` : '', d ? `Modified ${d}` : ''].filter(Boolean).join(' · ');
 }
 let importing = false;
@@ -431,6 +447,7 @@ function openProjectDialog({ importNow = false } = {}) {
     grid.replaceChildren(...shown.map((p) => {
       const c = mk('button', 'pj-card'), top = mk('span', 'pj-top');
       c.type = 'button'; c.tabIndex = -1; c.setAttribute('role', 'option'); c.title = p.name;
+      const cd = cdot(p); if (cd) top.append(cd);
       top.append(mk('span', 'nm', p.name));
       if (open.includes(p.id)) top.append(mk('span', 'pj-tag', p.id === state.active ? 'active' : 'open'));
       c.append(top, mk('span', 'pj-meta', metaLine(p) || p.id));
@@ -491,6 +508,324 @@ function initWindowControls() {
   document.addEventListener('mousedown', twice); document.addEventListener('dblclick', twice);
 }
 
+// ---- Step 1.4e-2: advanced project tabs. Pinned tabs, colour label, context menu, reopen closed tab, project switcher, hover card, MRU cycling.
+// Names and paths are only ever shown through textContent (mk). Server contract (Step 1.4e-1): PATCH /api/projects/{id} {color}, POST .../duplicate, GET .../export; desktop_state carries pinned + closed_stack.
+const COLORS = ['red', 'orange', 'yellow', 'green', 'teal', 'blue', 'purple', 'pink'], MAX_CLOSED = 10, SVGNS = 'http://www.w3.org/2000/svg';
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+const colorOf = (p) => { // CSS colour for a project's label: a palette name -> its theme token; a #hex is accepted as is; anything else = no colour
+  const c = typeof p?.color === 'string' ? p.color.trim().toLowerCase() : '';
+  return COLORS.includes(c) ? `var(--pc-${c})` : /^#[0-9a-f]{3,8}$/.test(c) ? c : '';
+};
+function tint(el, p) { const c = colorOf(p); if (c) { el.style.setProperty('--pc', c); el.dataset.pc = ''; } else { el.style.removeProperty('--pc'); delete el.dataset.pc; } }
+function cdot(p) { const c = colorOf(p); if (!c) return null; const d = mk('i', 'cdot'); d.style.setProperty('--pc', c); return d; }
+function pinIcon(cls) { const s = mk('span', cls), v = document.createElementNS(SVGNS, 'svg'), p = document.createElementNS(SVGNS, 'path'); v.setAttribute('viewBox', '0 0 16 16'); v.setAttribute('aria-hidden', 'true'); p.setAttribute('d', 'M6.2 2h3.6l-.4 4.3L12 8.6V10H4V8.6l2.6-2.3zM8 10v4.5'); v.append(p); s.append(v); return s; }
+const dateOf = (v) => { // ISO string, epoch seconds or epoch milliseconds -> Date | null
+  if (v == null || v === '') return null;
+  const n = typeof v === 'string' && /^\d+(\.\d+)?$/.test(v) ? Number(v) : v, d = new Date(typeof n === 'number' ? (n < 1e12 ? n * 1000 : n) : n);
+  return isNaN(d) ? null : d;
+};
+const fmtSize = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB` : `${(n / 1073741824).toFixed(2)} GB`;
+const normalize = () => { open = [...open.filter((id) => pinned.has(id)), ...open.filter((id) => !pinned.has(id))]; }; // pinned tabs are always the leftmost
+const validClosed = () => closed.filter((id) => projOf(id) && !open.includes(id));
+const tabOf = (id) => strip.querySelector('.pb-tab' + sel(id));
+const flash = (anchor, msg) => { showErr(anchor || menuBtn, msg); setTimeout(() => showErr(null), 5000); };
+function refreshSoon(cb) { // non-blocking refresh of the cached project list (file counts, sizes, colours), at most every 10 s
+  if (Date.now() - listAt < 10000) return;
+  listAt = Date.now();
+  reloadList().then(() => { paint(); cb?.(); }).catch(() => {});
+}
+
+function togglePin(id) {
+  if (!open.includes(id)) return;
+  if (pinned.has(id)) pinned.delete(id); else pinned.add(id);
+  open = open.filter((x) => x !== id); // a newly pinned tab goes to the end of the pinned group, an unpinned one to its start
+  open.splice(open.filter((x) => pinned.has(x)).length, 0, id);
+  render(strip.contains(document.activeElement) ? id : ''); persist();
+}
+function pushClosed(id) { // newest last, max MAX_CLOSED, deleted projects are never remembered
+  if (!projOf(id)) return;
+  closed = closed.filter((x) => x !== id); closed.push(id);
+  if (closed.length > MAX_CLOSED) closed = closed.slice(-MAX_CLOSED);
+}
+function reopenClosed() {
+  let id;
+  while ((id = closed.pop())) if (projOf(id) && !open.includes(id)) break; // skips projects deleted (or reopened) meanwhile
+  if (!id) { persist(); toast('No closed tab to reopen', 'info'); return; }
+  activate(id);
+}
+
+async function setColorLabel(id, c) { // c: palette name | null. Optimistic, rolled back when the server refuses
+  const p = projOf(id);
+  if (!p) return;
+  const old = p.color; p.color = c; paint();
+  try {
+    const r = await api(pu(id), { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ color: c }) }), j = await r.json().catch(() => null);
+    if (!r.ok) throw new Error(errText(j, r));
+    const m = j?.project ?? j, q = projOf(id);
+    if (q && m && typeof m === 'object' && 'color' in m) q.color = m.color;
+  } catch (e) { const q = projOf(id); if (q) q.color = old; flash(tabOf(id), e.message || 'Could not save the colour'); }
+  paint();
+}
+let duping = false;
+async function duplicate(id) {
+  if (duping) return;
+  duping = true; showErr(null);
+  try {
+    const before = new Set(state.list.map((p) => p?.id));
+    const r = await api(pu(id) + '/duplicate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) }), j = await r.json().catch(() => null);
+    if (!r.ok) throw new Error(errText(j, r));
+    const m = j?.project ?? j;
+    let nid = typeof m?.id === 'string' ? m.id : '';
+    try { await reloadList(); } catch { if (nid && !projOf(nid)) state.list.push({ id: nid, name: m.name || nid }); }
+    if (!nid) nid = state.list.find((p) => p?.id && !before.has(p.id))?.id || '';
+    if (!nid) throw new Error('The project was duplicated, but the copy could not be found');
+    if (!open.includes(nid)) open.splice(Math.max(0, open.indexOf(id)) + 1, 0, nid); // the copy opens right next to its source
+    normalize(); activate(nid);
+  } catch (e) { flash(tabOf(id), e.message || 'Could not duplicate the project'); }
+  finally { duping = false; }
+}
+const pwApi = () => window.pywebview?.api, pwHas = (n) => typeof pwApi()?.[n] === 'function';
+async function exportZip(id) {
+  try {
+    if (pwHas('save_project_zip')) { // desktop: the native save dialog lives in WindowApi
+      const r = await pwApi().save_project_zip(id);
+      if (r && typeof r === 'object' && r.error) throw new Error(String(r.error));
+      if (r && !(typeof r === 'object' && (r.cancelled || r.canceled))) toast('Project exported', 'ok'); // an empty result = dialog cancelled
+      return;
+    }
+    const r = await api(pu(id) + '/export'); // browser: fetched with the session token, then saved through a temporary link
+    if (!r.ok) throw new Error(errText(await r.json().catch(() => null), r));
+    const blob = await r.blob(), cd = r.headers.get('Content-Disposition') || '', m = /filename\*=UTF-8''([^;]+)/i.exec(cd) || /filename="?([^";]+)"?/i.exec(cd);
+    let name = ''; try { name = m ? decodeURIComponent(m[1]) : ''; } catch { name = m ? m[1] : ''; }
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name || `${nameOf(id).replace(/[\\/:*?"<>|]+/g, '_')}.zip`;
+    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  } catch (e) { flash(tabOf(id), e.message || 'Export failed'); }
+}
+async function revealFolder(id) { try { await pwApi().reveal_project(id); } catch (e) { flash(tabOf(id), e?.message || 'Could not open the folder'); } }
+async function copyText(v) {
+  try { await navigator.clipboard.writeText(v); return true; } catch { /* no clipboard permission: fall back to a hidden textarea */ }
+  const ta = document.createElement('textarea'); ta.value = v; ta.setAttribute('readonly', ''); ta.className = 'sr'; document.body.append(ta); ta.select();
+  let ok = false; try { ok = document.execCommand('copy'); } catch { /* ignore */ }
+  ta.remove(); return ok;
+}
+async function copyPath(id) {
+  try {
+    const v = pwHas('get_project_path') ? await pwApi().get_project_path(id) : projOf(id)?.path;
+    if (typeof v !== 'string' || !v) throw new Error('The project path is not available');
+    if (!(await copyText(v))) throw new Error('Could not copy to the clipboard');
+    toast('Path copied', 'ok');
+  } catch (e) { flash(tabOf(id), e?.message || 'Could not copy the path'); }
+}
+
+// ---- context menu (tabs and the empty strip): .cm look from ctxmenu.js, own controller. Esc / outside click / window blur close it; arrows, Home/End move, Right opens Color, Left/Esc leaves it ----
+let cm = null, cmSub = null, cmAc = null, cmFrom = null;
+function menuClose(refocus) {
+  const from = cmFrom;
+  cmAc?.abort(); cmAc = null; cmSub?.remove(); cmSub = null; cm?.remove(); cm = null; cmFrom = null;
+  if (refocus && from?.isConnected) from.focus();
+}
+function subClose(back) {
+  const b = cm?.querySelector('[aria-expanded=true]');
+  cmSub?.remove(); cmSub = null;
+  if (b) { b.setAttribute('aria-expanded', 'false'); if (back) b.focus(); }
+}
+function subOpen(b, it, focus) { // Color: 8 swatches + "No color"
+  subClose();
+  const s = mk('div', 'cm pb-cm pb-sub'), row = mk('div', 'pb-sw'), none = mk('button', 'cm-i', 'No color'), pick = (c) => { menuClose(); it.pick(c); };
+  s.setAttribute('role', 'menu'); s.setAttribute('aria-label', 'Color');
+  for (const c of COLORS) {
+    const sw = mk('button', 'sw'); sw.type = 'button'; sw.tabIndex = -1; sw.setAttribute('role', 'menuitemradio'); sw.setAttribute('aria-checked', String(it.cur === c)); sw.setAttribute('aria-label', cap(c)); sw.title = cap(c);
+    sw.style.setProperty('--pc', `var(--pc-${c})`); sw.onclick = () => pick(c); row.append(sw);
+  }
+  none.type = 'button'; none.tabIndex = -1; none.setAttribute('role', 'menuitemradio'); none.setAttribute('aria-checked', String(!it.cur)); none.onclick = () => pick(null);
+  s.append(row, none); s.addEventListener('contextmenu', (e) => e.preventDefault());
+  document.body.append(s); cmSub = s; b.setAttribute('aria-expanded', 'true');
+  const r = b.getBoundingClientRect(), w = s.offsetWidth, h = s.offsetHeight;
+  s.style.left = Math.max(4, r.right + w + 4 > innerWidth ? r.left - w - 2 : r.right + 2) + 'px'; s.style.top = Math.max(4, Math.min(r.top - 4, innerHeight - h - 4)) + 'px';
+  if (focus) (s.querySelector('.sw[aria-checked=true]') || s.querySelector('.sw')).focus();
+}
+function menuKey(e) {
+  if (!cm) return;
+  const inSub = !!cmSub?.contains(document.activeElement), host = inSub ? cmSub : cm; // a submenu opened by hover keeps the focus in the main menu
+  const list = [...host.querySelectorAll(inSub ? '.sw, .cm-i' : '.cm-i:not([aria-disabled=true])')], i = list.indexOf(document.activeElement), k = e.key, n = list.length, cur = list[i];
+  if (!n) return;
+  if (k === 'Escape') { if (inSub) subClose(true); else menuClose(true); }
+  else if (k === 'Tab') menuClose(true);
+  else if (k === 'ArrowDown' || (inSub && k === 'ArrowRight')) list[(i + 1) % n]?.focus();
+  else if (k === 'ArrowUp' || (inSub && k === 'ArrowLeft' && i > 0)) list[i <= 0 ? n - 1 : i - 1]?.focus();
+  else if (inSub && k === 'ArrowLeft') subClose(true);
+  else if (k === 'ArrowRight' && cur?.getAttribute('aria-haspopup')) cur.click();
+  else if (k === 'Home') list[0]?.focus();
+  else if (k === 'End') list[n - 1]?.focus();
+  else return; // Enter / Space stay native button activation
+  e.preventDefault(); e.stopPropagation();
+}
+function menuShow(x, y, items, from, kb) {
+  menuClose(); hoverHide(); toggleMenu(false); showErr(null);
+  const m = mk('div', 'cm pb-cm'), ac = new AbortController(), o = { signal: ac.signal };
+  m.setAttribute('role', 'menu'); m.tabIndex = -1;
+  for (const it of items) {
+    if (it.sep) { m.append(mk('hr')); continue; }
+    const b = mk('button', 'cm-i'); b.type = 'button'; b.tabIndex = -1; b.setAttribute('role', 'menuitem'); b.append(mk('span', 'cm-l', it.l));
+    if (it.dot) { const d = mk('i', 'cdot'); d.style.setProperty('--pc', it.dot); b.append(d); }
+    if (it.sub) { b.append(mk('span', 'cm-sub', '▸')); b.setAttribute('aria-haspopup', 'menu'); b.setAttribute('aria-expanded', 'false'); }
+    if (it.k) b.append(mk('kbd', '', it.k));
+    if (it.bad) b.classList.add('bad');
+    if (it.off) b.setAttribute('aria-disabled', 'true');
+    b.onmouseenter = () => { if (it.sub && !it.off) subOpen(b, it); else subClose(); if (!it.off) b.focus({ preventScroll: true }); };
+    b.onclick = () => { if (it.off) return; if (it.sub) { subOpen(b, it, true); return; } menuClose(); it.run(); };
+    m.append(b);
+  }
+  document.body.append(m); cm = m; cmAc = ac; cmFrom = from || document.activeElement;
+  const w = m.offsetWidth, h = m.offsetHeight;
+  m.style.left = Math.max(4, Math.min(x, innerWidth - w - 4)) + 'px'; m.style.top = Math.max(4, Math.min(y, innerHeight - h - 4)) + 'px';
+  (kb ? m.querySelector('.cm-i:not([aria-disabled=true])') || m : m).focus();
+  m.addEventListener('contextmenu', (e) => e.preventDefault());
+  m.addEventListener('focusout', (e) => { const nx = e.relatedTarget; if (nx && !m.contains(nx) && !cmSub?.contains(nx)) menuClose(); }, o);
+  document.addEventListener('pointerdown', (e) => { if (!m.contains(e.target) && !cmSub?.contains(e.target)) menuClose(); }, { signal: ac.signal, capture: true });
+  addEventListener('keydown', menuKey, { signal: ac.signal, capture: true });
+  addEventListener('blur', () => menuClose(), o); addEventListener('resize', () => menuClose(), o);
+}
+function tabItems(id) {
+  const p = projOf(id), pin = pinned.has(id), rest = open.filter((x) => x !== id && !pinned.has(x)), right = open.slice(open.indexOf(id) + 1).filter((x) => !pinned.has(x)); // pinned tabs are skipped by Close Others / Close to the Right
+  const items = [
+    { l: 'Rename', k: 'F2', run: () => startRename(id) },
+    { l: 'Duplicate', run: () => duplicate(id) },
+    { l: pin ? 'Unpin Tab' : 'Pin Tab', run: () => togglePin(id) },
+    { l: 'Color', sub: true, dot: colorOf(p), cur: typeof p?.color === 'string' ? p.color.toLowerCase() : '', pick: (c) => setColorLabel(id, c) },
+    { sep: 1 },
+    { l: 'Close', k: id === state.active ? 'Ctrl+Alt+W' : '', off: open.length < 2, run: () => closeTab(id) },
+    { l: 'Close Others', off: !rest.length, run: () => closeTabs(rest, id) },
+    { l: 'Close Tabs to the Right', off: !right.length, run: () => closeTabs(right, id) },
+    { sep: 1 },
+  ];
+  if (pwHas('reveal_project')) items.push({ l: 'Reveal Folder', run: () => revealFolder(id) });
+  items.push({ l: 'Export as ZIP', run: () => exportZip(id) });
+  if (pwHas('get_project_path') || typeof p?.path === 'string') items.push({ l: 'Copy Path', run: () => copyPath(id) }); // browser: only when the project list carries a path
+  return items;
+}
+const stripItems = () => [
+  { l: 'New Project', k: 'Ctrl+Alt+T', run: newProject },
+  { l: 'Reopen closed tab', k: 'Ctrl+Shift+T', off: !validClosed().length, run: reopenClosed },
+];
+
+// ---- hover card: 500 ms after the pointer rests on a tab; reads state.list (cached), refreshes it in the background, never awaits anything ----
+let hv = { tab: null, timer: 0, el: null };
+function hoverHide() { clearTimeout(hv.timer); hv.timer = 0; hv.tab = null; hv.el?.remove(); hv.el = null; }
+function hoverFill(id) {
+  const el = hv.el, p = projOf(id);
+  if (!el) return;
+  const d = dateOf(p?.last_modified), kv = (k, v) => [mk('dt', '', k), mk('dd', '', v)], dl = mk('dl', 'hv-d');
+  dl.append(...kv('Files', Number.isInteger(p?.file_count) ? String(p.file_count) : '—'), ...kv('Size', Number.isFinite(p?.size_bytes) ? fmtSize(p.size_bytes) : '—'),
+    ...kv('Modified', d ? d.toLocaleString() : '—'), ...kv('Status', running.has(id) ? 'Running' : 'Idle'));
+  el.replaceChildren(mk('div', 'hv-n', nameOf(id)), dl);
+}
+function hoverPlace(tab) { const r = tab.getBoundingClientRect(); hv.el.style.left = Math.max(4, Math.min(r.left, innerWidth - hv.el.offsetWidth - 4)) + 'px'; hv.el.style.top = r.bottom + 4 + 'px'; }
+function hoverShow(tab) {
+  hv.timer = 0;
+  if (!tab.isConnected || cm || drag || cyc) return;
+  const id = tab.dataset.id, el = mk('div'); el.id = 'pb-hv'; el.setAttribute('role', 'tooltip'); hv.el = el;
+  document.body.append(el); hoverFill(id); hoverPlace(tab);
+  refreshSoon(() => { if (hv.el === el && tab.isConnected) { hoverFill(id); hoverPlace(tab); } });
+}
+function hoverIn(e) {
+  const t = e.target.closest('.pb-tab:not(.new)');
+  if (!t || t === hv.tab) return;
+  hoverHide();
+  if (drag || cm || t.querySelector('input')) return;
+  hv.tab = t; hv.timer = setTimeout(() => hoverShow(t), 500);
+}
+function hoverOut(e) { const t = e.target.closest('.pb-tab:not(.new)'); if (t && !(e.relatedTarget && t.contains(e.relatedTarget))) hoverHide(); }
+
+// ---- project switcher (Ctrl+Shift+A): every project, open or not ----
+let swEl = null;
+function rank(name, q) { // -1 no match | 1 prefix | 2 every word is a substring | 3 letters in order (fuzzy)
+  if (!q) return 0;
+  const n = name.toLowerCase(), w = q.split(/\s+/).filter(Boolean);
+  if (w.every((x) => n.includes(x))) return n.startsWith(w[0]) ? 1 : 2;
+  let i = 0;
+  for (const ch of q.replace(/\s+/g, '')) { i = n.indexOf(ch, i); if (i < 0) return -1; i++; }
+  return 3;
+}
+function switcherOpen() {
+  if (swEl) { swEl.close(); return; }
+  if (document.querySelector('dialog[open]') || !state.list.length) return;
+  hoverHide(); menuClose(); toggleMenu(false);
+  const d = swEl = mk('dialog', 'ovl'), q = mk('input'), list = mk('div', 'ovl-l');
+  q.type = 'text'; q.placeholder = 'Switch to project…'; q.spellcheck = false; q.autocomplete = 'off'; q.setAttribute('role', 'combobox'); q.setAttribute('aria-expanded', 'true'); q.setAttribute('aria-controls', 'psw-list'); q.setAttribute('aria-label', 'Switch project');
+  list.id = 'psw-list'; list.setAttribute('role', 'listbox'); list.setAttribute('aria-label', 'Projects'); d.setAttribute('aria-label', 'Switch project'); d.append(q, list);
+  let shown = [], at = 0;
+  const order = () => { // open tabs most recently used first, then the closed projects by name
+    const o = [...mru.filter((id) => open.includes(id)), ...open.filter((id) => !mru.includes(id))];
+    return [...o.map(projOf), ...state.list.filter((p) => p?.id && !open.includes(p.id)).sort((a, b) => String(a.name).localeCompare(String(b.name)))].filter(Boolean);
+  };
+  const mark = () => { [...list.children].forEach((c, i) => { c.setAttribute('aria-selected', String(i === at)); if (i === at) { c.scrollIntoView?.({ block: 'nearest' }); q.setAttribute('aria-activedescendant', c.id); } }); };
+  const pick = (p) => { d.close(); activate(p.id); };
+  function draw() {
+    const t = q.value.trim().toLowerCase();
+    shown = order().map((p, k) => ({ p, k, s: rank(String(p.name), t) })).filter((x) => x.s >= 0).sort((a, b) => a.s - b.s || a.k - b.k).map((x) => x.p);
+    at = Math.max(0, Math.min(at, shown.length - 1));
+    list.replaceChildren(...shown.map((p, i) => {
+      const r = mk('div', 'ovl-i ps'), isOpen = open.includes(p.id);
+      r.id = `psw-${i}`; r.setAttribute('role', 'option'); r.append(cdot(p) || mk('i', 'cdot none'), mk('span', 'nm', p.name));
+      if (pinned.has(p.id)) r.append(pinIcon('pinic'));
+      if (running.has(p.id)) { const rn = mk('i', 'dot rn'); rn.setAttribute('role', 'img'); rn.setAttribute('aria-label', 'running'); r.append(rn); }
+      r.append(mk('span', 'pb-tag', isOpen ? 'open' : 'closed'));
+      r.onclick = () => pick(p); r.onmousemove = () => { if (at !== i) { at = i; mark(); } };
+      return r;
+    }));
+    if (!shown.length) list.append(mk('div', 'ovl-e', 'No project matches'));
+    mark();
+  }
+  q.oninput = () => { at = 0; draw(); };
+  q.onkeydown = (e) => {
+    e.stopPropagation(); // typing never reaches the global shortcuts
+    const step = { ArrowDown: 1, ArrowUp: -1, PageDown: 8, PageUp: -8 }[e.key];
+    if (step) { e.preventDefault(); if (shown.length) { at = Math.max(0, Math.min(shown.length - 1, at + step)); mark(); } }
+    else if (e.key === 'Home' || e.key === 'End') { if (!q.value) { e.preventDefault(); at = e.key === 'Home' ? 0 : Math.max(0, shown.length - 1); mark(); } }
+    else if (e.key === 'Enter' && !e.isComposing && shown[at]) { e.preventDefault(); pick(shown[at]); }
+  };
+  d.addEventListener('mousedown', (e) => { if (e.target === d) d.close(); }); // backdrop click
+  d.addEventListener('close', () => { d.remove(); if (swEl === d) swEl = null; });
+  document.body.append(d); d.showModal(); draw(); q.focus();
+  refreshSoon(() => { if (swEl === d) draw(); });
+}
+
+// ---- Ctrl+Tab / Ctrl+Shift+Tab: cycle the open project tabs most recently used first. The target is only highlighted while Ctrl is held; releasing Ctrl switches (Esc / window blur cancels) ----
+let cyc = null;
+function cycEnd(commit) {
+  const c = cyc; cyc = null;
+  if (!c) return;
+  c.ac.abort(); strip.querySelector('.cyc')?.classList.remove('cyc');
+  const id = c.ids[c.i];
+  if (commit && id !== state.active && open.includes(id)) activate(id);
+}
+function cycStep(dir) {
+  if (!cyc) {
+    const ids = [...mru.filter((id) => open.includes(id)), ...open.filter((id) => !mru.includes(id))];
+    if (ids.length < 2) return;
+    const ac = new AbortController();
+    cyc = { ids, i: 0, ac };
+    addEventListener('keyup', (e) => { if (e.key === 'Control') cycEnd(true); }, { signal: ac.signal, capture: true });
+    addEventListener('blur', () => cycEnd(false), { signal: ac.signal });
+  }
+  hoverHide();
+  cyc.i = (cyc.i + dir + cyc.ids.length) % cyc.ids.length;
+  strip.querySelector('.cyc')?.classList.remove('cyc');
+  const t = tabOf(cyc.ids[cyc.i]); t?.classList.add('cyc'); t?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+}
+function shortcuts(e) { // capture phase: Monaco must not swallow these. Ctrl+Shift+T reopen | Ctrl+Shift+A switcher | Ctrl(+Shift)+Tab cycle
+  if (hv.el || hv.timer) hoverHide();
+  if (e.isComposing || e.altKey || e.getModifierState?.('AltGraph')) return;
+  if (cyc && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cycEnd(false); return; }
+  if (e.target?.closest?.('.rin, .imp-in')) return; // editing a name / a path: leave the keys alone
+  const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
+  if (mod && e.shiftKey && (e.code === 'KeyA' || k === 'a')) { e.preventDefault(); e.stopPropagation(); switcherOpen(); return; }
+  if (document.querySelector('dialog[open]')) return;
+  if (mod && e.shiftKey && (e.code === 'KeyT' || k === 't')) { e.preventDefault(); e.stopPropagation(); reopenClosed(); }
+  else if (e.ctrlKey && !e.metaKey && e.key === 'Tab' && open.length > 1) { e.preventDefault(); e.stopPropagation(); cycStep(e.shiftKey ? -1 : 1); }
+}
+
 export async function initProjectBar() { // call once, after loadProjects(). Never throws.
   try {
     initWindowControls(); // independent of projects: also runs on a legacy server
@@ -512,7 +847,11 @@ export async function initProjectBar() { // call once, after loadProjects(). Nev
     open = [...new Set((Array.isArray(saved?.open) ? saved.open : []).filter((id) => ids.has(id)))];
     if (ids.has(state.active) && !open.includes(state.active)) open.push(state.active);
     if (!open.length) open.push(state.list[0].id);
+    const pin = new Set(Array.isArray(saved?.pinned) ? saved.pinned : []);
+    pinned = new Set(open.filter((id) => pin.has(id))); normalize(); // pinned tabs first
+    closed = (Array.isArray(saved?.closed_stack) ? saved.closed_stack : []).filter((id, i, a) => typeof id === 'string' && ids.has(id) && !open.includes(id) && a.indexOf(id) === i).slice(-MAX_CLOSED);
     if (!ids.has(state.active)) setActive(open[0]); // e.g. the remembered "default" no longer exists
+    mru = [state.active];
 
     strip.addEventListener('click', (e) => {
       if (swallowClick) { e.stopPropagation(); return; }
@@ -522,7 +861,7 @@ export async function initProjectBar() { // call once, after loadProjects(). Nev
     });
     strip.addEventListener('pointerdown', dragDown);
     strip.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); }); // no middle-click autoscroll cursor
-    strip.addEventListener('auxclick', (e) => { const t = e.button === 1 && e.target.closest('.pb-tab:not(.new)'); if (t) { e.preventDefault(); closeTab(t.dataset.id); } }); // same rules as ×: the last tab stays
+    strip.addEventListener('auxclick', (e) => { const t = e.button === 1 && e.target.closest('.pb-tab:not(.new)'); if (t) { e.preventDefault(); if (!pinned.has(t.dataset.id)) closeTab(t.dataset.id); } }); // same rules as ×: the last tab stays, pinned tabs have no ×
     strip.addEventListener('scroll', navUpdate, { passive: true });
     wrapEl.addEventListener('wheel', (e) => { // wheel scrolls the strip sideways while it overflows
       if (strip.scrollWidth <= strip.clientWidth + 1) return;
@@ -550,6 +889,7 @@ export async function initProjectBar() { // call once, after loadProjects(). Nev
       const id = e.detail?.id;
       if (!id) return;
       if (!open.includes(id)) open.push(id);
+      mru = [id, ...mru.filter((x) => x !== id)];
       if (sameTabs()) paint(); else render();
       reveal(id); persist();
     });
@@ -558,10 +898,22 @@ export async function initProjectBar() { // call once, after loadProjects(). Nev
       const k = e.key.toLowerCase(), go = e.code === 'KeyT' || k === 't' ? newProject : e.code === 'KeyW' || k === 'w' ? () => closeTab() : null;
       if (go) { e.preventDefault(); e.stopPropagation(); go(); }
     }, true);
+    // ---- Step 1.4e-2 wiring: context menu, hover card, shortcuts ----
+    bar.addEventListener('contextmenu', (e) => {
+      if (e.target.closest('input')) return; // the rename field keeps the native cut/copy/paste menu
+      const t = e.target.closest('.pb-tab:not(.new)');
+      if (!t && !e.target.closest('.tb-drag, #pb-wrap')) return;
+      e.preventDefault();
+      const kb = e.button !== 2, r = (t || e.target).getBoundingClientRect(); // keyboard (ContextMenu key / Shift+F10; Chromium sends button -1): anchor to the tab and focus its first item
+      menuShow(kb ? r.left : e.clientX, kb ? r.bottom : e.clientY, t ? tabItems(t.dataset.id) : stripItems(), t, kb);
+    });
+    strip.addEventListener('mouseover', hoverIn); strip.addEventListener('mouseout', hoverOut); strip.addEventListener('scroll', hoverHide, { passive: true });
+    document.addEventListener('pointerdown', hoverHide, true);
+    addEventListener('keydown', shortcuts, true);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) pollRuns(); });
     setInterval(pollRuns, POLL_MS);
 
     render(); reveal(state.active); pollRuns();
-    if (JSON.stringify(saved?.open) !== JSON.stringify(open) || saved?.active !== state.active) persist(); // normalise what the server remembers
+    if (JSON.stringify([saved?.open, saved?.active ?? null, saved?.pinned, saved?.closed_stack]) !== JSON.stringify([open, state.active || null, open.filter((id) => pinned.has(id)), closed])) persist(); // normalise what the server remembers
   } catch (e) { console.warn('Qubit: project bar failed to start:', e); }
 }

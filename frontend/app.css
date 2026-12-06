@@ -338,3 +338,25 @@ dialog.pj input.pj-q:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0
 .pj-meta{font:11px var(--mono);color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pj-none{grid-column:1/-1;padding:16px;text-align:center;color:var(--dim)}
 .pb-act{display:block;width:100%;height:28px;padding:0 8px;border-radius:var(--r1);text-align:left}.pb-act:hover,.pb-act:focus-visible{background:var(--hover);outline:0}
 .pb-sep{height:1px;margin:4px 2px;border:0;background:var(--line2)}
+
+/* Step 1.4e-2: advanced project tabs (pin, colour label, context menu, hover card, switcher). The 8 label colours are tokens; everything else uses the existing ones */
+:root{--pc-red:#FF3B4E;--pc-orange:#FF8A3D;--pc-yellow:#F2C94C;--pc-green:#16C784;--pc-teal:#2BC4B4;--pc-blue:#3B82F6;--pc-purple:#9B7DFF;--pc-pink:#F472B6}
+:root[data-theme=light]{--pc-red:#D6202F;--pc-orange:#D9650B;--pc-yellow:#B58900;--pc-green:#087F57;--pc-teal:#0E8A86;--pc-blue:#2563EB;--pc-purple:#6A3DF0;--pc-pink:#D6428A}
+.cdot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--pc)}.cdot.none{background:transparent}
+.pb-tab[data-pc]::before{content:"";position:absolute;left:0;right:0;top:0;height:3px;border-radius:6px 6px 0 0;background:var(--pc)}
+.pinic{display:inline-grid;place-items:center;flex:none;color:var(--accent)}.pinic svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
+.pb-tab .pin{display:none}
+.pb-tab.pinned{flex:0 0 auto;min-width:0;width:34px;padding:0;justify-content:center;gap:0}
+.pb-tab.pinned .pin{display:inline-grid;width:16px;height:16px}.pb-tab.pinned .nm,.pb-tab.pinned .x{display:none}
+.pb-tab.pinned .dot{position:absolute;right:5px;bottom:5px;width:5px;height:5px}
+.pb-tab.pinned.ren{flex:0 1 200px;min-width:150px;width:auto;padding:0 6px;justify-content:flex-start}.pb-tab.pinned.ren .pin{display:none}
+.pb-tab.cyc{background:var(--hover);color:var(--text);box-shadow:inset 0 0 0 1px var(--accent)}
+.pb-act:disabled{opacity:.45;cursor:default}.pb-act:disabled:hover{background:none}
+.cm-sub{margin-left:8px;color:var(--dim)}.cm .cdot{margin-left:8px}.pb-sub{min-width:0}
+.pb-sw{display:grid;grid-template-columns:repeat(4,22px);gap:6px;padding:6px 8px}
+.sw{width:22px;height:22px;border-radius:50%;background:var(--pc);border:2px solid transparent;box-shadow:inset 0 0 0 1px var(--line2)}
+.sw[aria-checked=true]{border-color:var(--text)}.sw:hover,.sw:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+#pb-hv{position:fixed;z-index:35;max-width:300px;padding:8px 10px;background:var(--raised);border:1px solid var(--line2);border-radius:var(--r2);box-shadow:var(--shadow);font-size:12px;pointer-events:none;animation:pop .1s ease-out}
+.hv-n{margin-bottom:4px;font-weight:500;overflow-wrap:anywhere}
+.hv-d{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;margin:0;font:11px var(--mono);font-variant-numeric:tabular-nums}.hv-d dt{color:var(--dim)}.hv-d dd{margin:0;text-align:right}
+.ovl-i.ps{align-items:center}.ovl-i.ps .nm{flex:1;min-width:0}.ovl-i .dot.rn{color:var(--accent);animation:pulse 1.2s ease-in-out infinite}
