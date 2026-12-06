@@ -23,7 +23,7 @@ jobs:
       version: ${{ steps.t.outputs.version }}
       prerelease: ${{ steps.t.outputs.prerelease }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - id: t
@@ -51,7 +51,7 @@ jobs:
     needs: check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Build assets and release notes
@@ -65,7 +65,7 @@ jobs:
           if grep -l "__VERSION__" dist/get-qubit.sh dist/get-qubit.ps1; then echo "::error::version not baked"; exit 1; fi
           python3 tools/release_notes.py "$TAG" --dist dist --prev "$PREV" > RELEASE_NOTES.md
           ls -l dist; cat RELEASE_NOTES.md
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-${{ needs.check.outputs.tag }}
           path: |
@@ -83,7 +83,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: release-${{ needs.check.outputs.tag }}
       - name: Create the GitHub release
