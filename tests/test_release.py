@@ -31,8 +31,8 @@ def test_release_docs_exist_and_readme_is_current():
     assert "https://github.com/shoaibkhantrades/qubit.git" in readme
     assert not re.search(r"walking skeleton|arrive later|placeholder|guarantee", readme, re.I)
     examples = (ROOT / "workspace" / "examples" / "README.md").read_text("utf-8")
-    for f in (ROOT / "workspace" / "examples").rglob("*.py"):
-        assert f.name in examples, f"{f.name} missing from workspace/examples/README.md"
+    listed = re.findall(r"`((?:\w+/)?\w+\.py)`", examples)  # every example the index names must exist (your own scratch files are fine)
+    assert listed and all((ROOT / "workspace" / "examples" / f).is_file() for f in listed)
 
 
 def _tree(tmp_path):
