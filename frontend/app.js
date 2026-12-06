@@ -8,7 +8,7 @@ import { ctxMenu, bindContext } from '/static/ctxmenu.js';
 import { initEditorOptions } from '/static/editopts.js';
 import { initTabs } from '/static/tabs.js';
 import { initPanelMenus, lsGet, lsSet } from '/static/panelmenus.js';
-import { api as pfetch, withProject, loadProjects, initProjectBar } from '/static/projects.js';
+import { api as pfetch, withProject, loadProjects, initProjectBar, getActive, getUi, hasUi, trackModel } from '/static/projects.js';
 if (!window.Terminal || !window.FitAddon || !window.require) {
   document.body.innerHTML = '<pre class="fatal">Frontend libraries are missing.\nRun:  uv run qubit assets   (or: bash install.sh)\nThen reload this page.</pre>';
   throw new Error('vendor libraries missing');
@@ -24,14 +24,14 @@ for (const e of document.querySelectorAll('i[data-i]')) e.replaceWith(ic(e.datas
 for (const e of document.querySelectorAll('[data-k]')) e.textContent = keys(e.dataset.k);
 for (const e of document.querySelectorAll('[title*=Mod],[title*=Alt]')) e.title = keys(e.title);
 
-async function api(url, method = 'GET', body) {
-  const r = await pfetch(url, { method, headers: { 'X-Qubit-Token': TOKEN, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body && JSON.stringify(body) });
+async function api(url, method = 'GET', body, pid) { // pid: the project the caller worked under (default: the active one)
+  const r = await pfetch(url, { method, headers: { 'X-Qubit-Token': TOKEN, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body && JSON.stringify(body) }, pid);
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(j.detail || j.error || r.statusText), { status: r.status });
   return j;
 }
 
-const guard = (fn) => async (...a) => { try { return await fn(...a); } catch (e) { toast(e.message); } };
+const guard = (fn) => async (...a) => { try { return await fn(...a); } catch (e) { if (!e.stale) toast(e.message); } }; // stale = a response that arrived after a project switch: dropped silently
 const dlg = $('#dlg'), ctx = $('#ctx');
 
 // ---- layout: resizable + collapsible panels (Explorer left, panel bottom, Output right), persisted in localStorage ----
@@ -176,7 +176,8 @@ const editor = monaco.editor.create($('#editor'), {
   tabSize: 4, insertSpaces: true, renderWhitespace: 'selection', cursorWidth: 2, cursorBlinking: 'smooth', cursorSmoothCaretAnimation: 'off', renderLineHighlight: 'line', padding: { top: 10, bottom: 10 },
   guides: { bracketPairs: 'active', indentation: true }, bracketPairColorization: { enabled: true }, overviewRulerBorder: false, smoothScrolling: true, scrollbar: { verticalScrollbarSize: 10, horizontalScrollbarSize: 10 },
 });
-editor.onDidChangeCursorPosition((e) => { $('#st-pos').textContent = `Ln ${e.position.lineNumber}, Col ${e.position.column}`; });
+editor.onDidChangeCursorPosition((e) => { $('#st-pos').textContent = `Ln ${e.position.lineNumber}, Col ${e.position.column}`; persistUi(); });
+editor.onDidScrollChange(() => persistUi());
 editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => saveActive());
 editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => runCurrent());
 editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Period, () => stopRun());
@@ -221,8 +222,55 @@ const kind = (n) => (n.dir ? 'dir' : ({ yml: 'yaml', txt: 'txt' }[ext(n.name)] |
 const fileIcon = (n) => ic(n.dir ? 'folder' : { py: 'code', js: 'code', html: 'code', css: 'code', sh: 'code', md: 'text', txt: 'text', json: 'text', yaml: 'text', yml: 'text' }[ext(n.name)] || 'file', 'ft-' + kind(n));
 
 let xch = null, wsId = ''; // external-change watcher (extchange.js); workspace id from /api/health keys the saved tabs
+// ---- per-project UI (Step 1.4c-1): ui[pid] (projects.js) parks a project's tabs / active file / expanded folders / view states while another project is shown ----
+let curPid = getActive(), switchTk = 0; // switchTk: bumped on every project switch; tree / file responses that started before a switch are ignored
+getUi(curPid);
+const staleErr = () => Object.assign(new Error('stale'), { stale: true });
+const uiRead = (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } };
+function syncUi(u) { // live state -> u
+  if (active && tabs.has(active)) tabs.get(active).view = editor.saveViewState();
+  u.tabs = [...tabs.values()]; u.active = active; u.expanded = new Set(expanded); u.views = new Map(u.tabs.map((t) => [t.path, t.view]));
+}
+function writeUi(pid, u) { // qubit.ui.<pid>; never before the saved tabs were reopened (a partial list would overwrite them)
+  if (!u.restored) return;
+  try { localStorage.setItem('qubit.ui.' + pid, JSON.stringify({ v: 1, active: u.active, x: [...u.expanded], tabs: u.tabs.filter((t) => !t.untitled).map((t) => ({ p: t.path, pin: !!t.pinned, pv: !!t.preview, view: u.views.get(t.path) || null })) })); } catch { /* storage blocked or full */ }
+}
+let uiT = 0;
+function flushUi() { clearTimeout(uiT); if (!hasUi(curPid)) return; const u = getUi(curPid); if (u.restored) { syncUi(u); writeUi(curPid, u); } }
+const persistUi = () => { clearTimeout(uiT); uiT = setTimeout(flushUi, 300); };
+addEventListener('beforeunload', flushUi); addEventListener('pagehide', flushUi);
+async function restoreUi(pid, tk) { // reopen the saved tabs of `pid` (after its tree is loaded): at boot and on the first activation of a project
+  const u = getUi(pid);
+  if (u.restored || tk !== switchTk || !loaded) return;
+  const s = uiRead('qubit.ui.' + pid) || (pid === 'default' ? uiRead('qubit.tabs.v1.' + wsId) : null); // the pre-1.4c workspace tabs belong to the default project
+  if (s?.v === 1 && Array.isArray(s.tabs)) {
+    if (Array.isArray(s.x)) { expanded.clear(); for (const p of s.x) if (typeof p === 'string') expanded.add(p); }
+    for (const x of s.tabs.slice(0, 40)) {
+      if (typeof x?.p !== 'string' || tabs.has(x.p) || !find(x.p)) continue;
+      try {
+        const t = await ensure(x.p, pid);
+        if (tabs.has(x.p)) { t.model.dispose(); continue; }
+        Object.assign(t, { pinned: !!x.pin, preview: !!x.pv && !x.pin, view: x.view || null }); tabs.set(x.p, t);
+      } catch (e) { if (e.stale) return; } // switched away: stays unrestored, the next activation retries; unreadable file: skip
+    }
+    const act = tabs.has(s.active) ? s.active : [...tabs.keys()].at(-1); if (act) activate(act);
+  }
+  u.restored = true; T.draw(); renderTree(); persistUi();
+}
+function switchProject(to) { // A -> B
+  const from = curPid; if (to === from) return;
+  const tk = ++switchTk;
+  if (hasUi(from)) { const u = getUi(from); syncUi(u); writeUi(from, u); } // a closed / deleted project was already dropped
+  curPid = to; const u = getUi(to);
+  editing = null; clip = null; nodes = []; loaded = false; sel = { path: '', dir: true }; picked = new Set(); anchor = '';
+  tabs.clear(); for (const t of u.tabs) { t.view = u.views.get(t.path) || t.view; tabs.set(t.path, t); } // in place: lang.js / extchange.js hold this Map
+  expanded.clear(); for (const p of u.expanded) expanded.add(p);
+  active = null; activate(tabs.has(u.active) ? u.active : [...tabs.keys()].at(-1) || null); // none -> welcome screen
+  loadTree().then(() => restoreUi(to, tk));
+}
+addEventListener('qubit:project', (e) => switchProject(e.detail?.id ?? ''));
 const T = initTabs({ tabs, editor, $, h, ic, ask, toast, keys, icon: (name) => fileIcon({ name }), ws: () => wsId, active: () => active, activate: (p) => activate(p), save: (t) => save(t), run: () => runCurrent(),
-  rename: (p) => renameFile(p), reveal: (p) => revealInTree(p), open: (p) => openFile(p), exists: (p) => !!find(p), ensure: (p) => ensure(p), onDraw: () => xch?.bar() });
+  rename: (p) => renameFile(p), reveal: (p) => revealInTree(p), open: (p) => openFile(p), exists: (p) => !!find(p), ensure: (p) => ensure(p), onDraw: () => { xch?.bar(); persistUi(); } });
 const closeTab = (path, force) => T.close(path, { discard: force });
 function activate(path) {
   if (active && tabs.has(active)) tabs.get(active).view = editor.saveViewState(); // per-file view state (cursor, selection, scroll, folding); the model keeps its undo stack
@@ -239,11 +287,13 @@ const track = (tab) => tab.model.onDidChangeContent(() => { // dirty dot; the fi
   if (tab.reloading) return; const d = tab.model.getAlternativeVersionId() !== tab.savedVer;
   if (d && tab.preview) tab.preview = false; if (d !== tab.dirty) { tab.dirty = d; T.draw(); }
 });
-async function ensure(path) { // fetch + Monaco model for a file; the caller makes it a tab
-  const f = await api('/api/file?path=' + encodeURIComponent(path)), model = monaco.editor.createModel(f.content, langOf(path));
+async function ensure(path, pid = curPid) { // fetch + Monaco model for a file; the caller makes it a tab. The tab remembers the project it was opened under
+  const tk = switchTk, f = await api('/api/file?path=' + encodeURIComponent(path), 'GET', undefined, pid);
+  if (tk !== switchTk) throw staleErr();
+  const model = monaco.editor.createModel(f.content, langOf(path));
   model.setEOL(monaco.editor.EndOfLineSequence.LF); // workspace files are LF
-  const tab = { path, model, savedVer: model.getAlternativeVersionId(), dirty: false, view: null, preview: false, pinned: false, disk: { mtime: f.mtime, size: f.size }, abs: f.abs };
-  track(tab); return tab;
+  const tab = { path, model, savedVer: model.getAlternativeVersionId(), dirty: false, view: null, preview: false, pinned: false, disk: { mtime: f.mtime, size: f.size }, abs: f.abs, pid };
+  track(tab); trackModel(tab); return tab;
 }
 // open: explorer single click = preview tab (replaced by the next preview); Enter / double click / quick open / edit = kept
 const openFile = guard(async (path, o = {}) => {
@@ -253,8 +303,8 @@ const openFile = guard(async (path, o = {}) => {
 });
 function newUntitled() { // Untitled-N.py: a real model, lint/format work; Save asks for a path (saveAs)
   let n = 1; while (tabs.has(`Untitled-${n}.py`) || find(`Untitled-${n}.py`)) n++;
-  const model = monaco.editor.createModel('', 'python'), tab = { path: `Untitled-${n}.py`, model, savedVer: 0, dirty: false, view: null, preview: false, pinned: false, disk: null, untitled: true };
-  model.setEOL(monaco.editor.EndOfLineSequence.LF); tab.savedVer = model.getAlternativeVersionId(); track(tab); T.place(tab, false); activate(tab.path);
+  const model = monaco.editor.createModel('', 'python'), tab = { path: `Untitled-${n}.py`, model, savedVer: 0, dirty: false, view: null, preview: false, pinned: false, disk: null, untitled: true, pid: curPid };
+  model.setEOL(monaco.editor.EndOfLineSequence.LF); tab.savedVer = model.getAlternativeVersionId(); track(tab); trackModel(tab); T.place(tab, false); activate(tab.path);
 }
 $('#tab-new').onclick = newUntitled;
 const revealInTree = (p, focus = true) => { for (let d = dirname(p); d; d = dirname(d)) expanded.add(d); setSel(p, false); renderTree(); if (focus) $('#tree').focus(); };
@@ -267,7 +317,7 @@ async function save(t) { // throws on failure
   await lang?.beforeSave(t.model); // format on save (toggle, default off)
   const ver = t.model.getAlternativeVersionId(); t.saving = true; // saving: the disk watcher must not report our own write
   try {
-    const r = await api('/api/file', 'PUT', { path: t.path, content: t.model.getValue() });
+    const r = await api('/api/file', 'PUT', { path: t.path, content: t.model.getValue() }, t.pid);
     t.savedVer = ver; t.dirty = t.model.getAlternativeVersionId() !== ver; Object.assign(t, { disk: { mtime: r.mtime, size: r.size }, abs: r.abs, deleted: false, conflict: null });
   } finally { t.saving = false; }
   T.draw(); lang?.lintNow(t.model);
@@ -275,9 +325,11 @@ async function save(t) { // throws on failure
 async function saveAs(t) {
   const v = await ask({ title: 'Save file as', msg: 'Path inside the workspace (folders are created).', value: join(parentDir(), 'untitled.py'), ok: 'Save' }); if (!v) return;
   let path = v.replaceAll('\\', '/').replace(/^\/+/, ''); if (!/\.[^/]+$/.test(path.split('/').pop())) path += '.py';
-  try { await api('/api/file?stat=1&path=' + encodeURIComponent(path)); return toast(`${path} already exists`); } catch (e) { if (e.status !== 404) throw e; } // 404 = free name
-  const ver = t.model.getAlternativeVersionId(), r = await api('/api/file', 'PUT', { path, content: t.model.getValue() });
-  retarget(t.path, path); Object.assign(t, { untitled: false, savedVer: ver, dirty: t.model.getAlternativeVersionId() !== ver, disk: { mtime: r.mtime, size: r.size }, abs: r.abs });
+  try { await api('/api/file?stat=1&path=' + encodeURIComponent(path), 'GET', undefined, t.pid); return toast(`${path} already exists`); } catch (e) { if (e.status !== 404) throw e; } // 404 = free name
+  const ver = t.model.getAlternativeVersionId(), r = await api('/api/file', 'PUT', { path, content: t.model.getValue() }, t.pid), here = t.pid === curPid;
+  if (here) retarget(t.path, path); else { t.path = path; monaco.editor.setModelLanguage(t.model, langOf(path)); trackModel(t); } // switched away meanwhile: the tab is parked, no live state to touch
+  Object.assign(t, { untitled: false, savedVer: ver, dirty: t.model.getAlternativeVersionId() !== ver, disk: { mtime: r.mtime, size: r.size }, abs: r.abs });
+  if (!here) return;
   await loadTree(); setSel(path, false); T.draw(); lang?.lintNow(t.model);
 }
 const saveActive = guard(async () => { const t = tabs.get(active); await save(t); if (t) toast('Saved ' + t.path.split('/').pop(), 'ok'); });
@@ -344,14 +396,14 @@ function renderTree() {
     if (editing.fresh) { inp.setSelectionRange(...editing.range); editing.fresh = false; inp.closest('.row').scrollIntoView({ block: 'nearest' }); } else inp.setSelectionRange(inp.value.length, inp.value.length);
   } else if (i >= 0) { t.setAttribute('aria-activedescendant', 'row-' + i); if (!drag) $('#row-' + i).scrollIntoView({ block: 'nearest' }); } else t.removeAttribute('aria-activedescendant');
   rendering = false;
-  const x = JSON.stringify([...expanded]); if (x !== savedX) { savedX = x; try { localStorage.setItem('qubit.expanded', x); } catch { /* storage blocked */ } }
+  const x = JSON.stringify([...expanded]); if (x !== savedX) { savedX = x; persistUi(); try { localStorage.setItem('qubit.expanded', x); } catch { /* storage blocked */ } }
 }
 function startEdit(e) { editing = { ...e, fresh: true, busy: false }; if (e.parent) expanded.add(e.parent); renderTree(); }
 function cancelEdit() { if (!editing) return; editing = null; renderTree(); $('#tree').focus(); }
 // tabs follow a rename/move: same Monaco model, new path (unsaved edits survive)
 function retarget(src, dst) {
   const old = [...tabs.values()]; tabs.clear();
-  for (const t of old) { if (under(t.path, src)) { t.path = dst + t.path.slice(src.length); monaco.editor.setModelLanguage(t.model, langOf(t.path)); } tabs.set(t.path, t); }
+  for (const t of old) { if (under(t.path, src)) { t.path = dst + t.path.slice(src.length); monaco.editor.setModelLanguage(t.model, langOf(t.path)); trackModel(t); } tabs.set(t.path, t); }
   if (active && under(active, src)) active = dst + active.slice(src.length);
   const t = tabs.get(active); T.retarget(src, dst); T.draw();
   if (t) { $('#crumb').textContent = 'workspace  ›  ' + active.replaceAll('/', '  ›  '); $('#st-lang').textContent = LANG_NAME[t.model.getLanguageId()]; }
@@ -363,15 +415,18 @@ async function commit(fromBlur) {
   const name = e.value.trim();
   if (!name || (e.mode === 'new' && !e.dir && name === '.py') || (e.mode === 'rename' && name === e.node.name)) return cancelEdit();
   e.busy = true;
+  const pid = curPid;
   try {
     if (e.mode === 'new') {
       const path = join(e.parent, name);
-      await api('/api/create', 'POST', { path, dir: e.dir });
+      await api('/api/create', 'POST', { path, dir: e.dir }, pid);
+      if (pid !== curPid) return;
       editing = null; if (e.dir) expanded.add(path);
       setSel(path, e.dir); await loadTree(); if (e.dir) $('#tree').focus(); else openFile(path);
     } else {
       const n = e.node, dst = join(dirname(n.path), name);
-      await api('/api/rename', 'POST', { src: n.path, dst });
+      await api('/api/rename', 'POST', { src: n.path, dst }, pid);
+      if (pid !== curPid) return;
       editing = null; retarget(n.path, dst); setSel(dst, n.dir);
       await loadTree(); $('#tree').focus();
     }
@@ -380,7 +435,7 @@ async function commit(fromBlur) {
   }
 }
 const toggle = (n) => { expanded.has(n.path) ? expanded.delete(n.path) : expanded.add(n.path); renderTree(); };
-const loadTree = guard(async () => { nodes = await api('/api/tree'); loaded = true; renderTree(); });
+const loadTree = guard(async () => { const tk = switchTk, r = await api('/api/tree', 'GET', undefined, curPid); if (tk !== switchTk) return; nodes = r; loaded = true; renderTree(); }); // a tree that arrives after another switch is dropped
 const parentDir = () => (sel.dir ? sel.path : dirname(sel.path));
 const targets = () => [...picked];
 const create = (dir) => () => startEdit({ mode: 'new', dir, parent: parentDir(), value: dir ? '' : '.py', range: [0, 0] }); // '.py' pre-filled, caret in front
@@ -390,10 +445,11 @@ const remove = guard(async (paths) => {
   const many = items.length > 1, one = items[0];
   if (!(await ask({ title: many ? `Delete ${items.length} items?` : 'Delete ' + (one.dir ? 'folder' : 'file') + '?', ok: 'Delete', danger: true,
     msg: many ? items.slice(0, 6).map((n) => n.path).join('\n') + (items.length > 6 ? `\n+ ${items.length - 6} more` : '') + '\nwill be deleted.' : one.path + (one.dir ? ' and everything in it will be deleted.' : ' will be deleted.') }))) return;
-  const fails = [];
+  const fails = [], pid = curPid;
   for (const n of items) {
-    try { await api('/api/file?path=' + encodeURIComponent(n.path), 'DELETE'); for (const p of [...tabs.keys()]) if (under(p, n.path)) closeTab(p, true); } catch (e) { fails.push(e.message); }
+    try { await api('/api/file?path=' + encodeURIComponent(n.path), 'DELETE', undefined, pid); if (pid === curPid) for (const p of [...tabs.keys()]) if (under(p, n.path)) closeTab(p, true); } catch (e) { fails.push(e.message); }
   }
+  if (pid !== curPid) return;
   if (clip) clip.paths = clip.paths.filter((p) => !items.some((n) => under(p, n.path)));
   if (clip && !clip.paths.length) clip = null;
   setSel(dirname(one.path), true); await loadTree();
@@ -401,14 +457,15 @@ const remove = guard(async (paths) => {
 });
 // move (cut/drag) or copy (copy/duplicate/Ctrl-drag) items into folder `dest`; name clashes: copy -> "x copy.py", move -> refused, nothing is overwritten
 const transfer = guard(async (paths, dest, copy) => {
-  const items = roots(paths).map((p) => find(p)).filter(Boolean), made = [], done = [], fails = [], used = new Set();
+  const items = roots(paths).map((p) => find(p)).filter(Boolean), made = [], done = [], fails = [], used = new Set(), pid = curPid;
   for (const n of items) {
     try {
       if (n.dir && under(dest, n.path)) throw new Error(`Cannot ${copy ? 'copy' : 'move'} ${n.name} into itself`);
       if (!copy && dirname(n.path) === dest) { done.push(n.path); continue; }
       if (!copy && has(dest, n.name, used)) throw new Error(`${n.name} already exists in ${dest || 'the workspace'}`);
       const name = copy ? uniqueName(dest, n.name, used, n.dir) : n.name, dst = join(dest, name);
-      await api(copy ? '/api/copy' : '/api/rename', 'POST', { src: n.path, dst });
+      await api(copy ? '/api/copy' : '/api/rename', 'POST', { src: n.path, dst }, pid);
+      if (pid !== curPid) return done;
       used.add(name.toLowerCase()); made.push(dst); done.push(n.path);
       if (!copy) retarget(n.path, dst);
     } catch (e) { fails.push(e.message); }
@@ -585,5 +642,5 @@ initPanelMenus({ bindContext, h, ic, C, toast, $, term, problems: lang.problems,
 eo = initEditorOptions({ monaco, editor, $, toast, keys, pathOf: (m) => [...tabs.values()].find((t) => t.model === m)?.path, runFile: runCurrent });
 $('#st-py').textContent = 'Python …';
 const health = api('/api/health').then((j) => { $('#st-py').textContent = 'Python ' + j.python; wsId = j.ws || 'default'; }).catch(() => { $('#st-py').textContent = ''; wsId = 'default'; });
-Promise.all([loadTree(), health]).then(() => T.restore()).catch(() => {}); // reload: reopen saved tabs + view state (workspace-keyed)
+Promise.all([loadTree(), health]).then(() => restoreUi(curPid, switchTk)).catch(() => {}); // reload: reopen the active project's saved tabs + view state (qubit.ui.<pid>)
 connect();

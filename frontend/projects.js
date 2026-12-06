@@ -10,6 +10,24 @@ export function setActive(pid) {
   window.dispatchEvent(new CustomEvent('qubit:project', { detail: { id: pid } }));
 }
 
+// ---- Per-project editor/explorer state (Step 1.4c-1). ui[pid] is created lazily; app.js fills it when the user leaves a project and reads it on return ----
+// tabs: the tab objects {path, dirty, model, ...} of a parked project; models: every Monaco model of the project keyed `${pid}::${path}`; restored: saved tabs (localStorage qubit.ui.<pid>) already reopened
+const uis = new Map();
+export const hasUi = (pid) => uis.has(pid);
+export function getUi(pid) { if (!uis.has(pid)) uis.set(pid, { tabs: [], active: null, expanded: new Set(), views: new Map(), models: new Map(), restored: false }); return uis.get(pid); }
+export const mkey = (pid, path) => `${pid}::${path}`;
+export function trackModel(tab) { // register tab.model under `${tab.pid}::${tab.path}`; call again after the path changed
+  const u = getUi(tab.pid);
+  if (tab.mk && u.models.get(tab.mk) === tab.model) u.models.delete(tab.mk);
+  tab.mk = mkey(tab.pid, tab.path); u.models.set(tab.mk, tab.model);
+  if (!tab.tracked) { tab.tracked = true; tab.model.onWillDispose(() => { if (u.models.get(tab.mk) === tab.model) u.models.delete(tab.mk); }); }
+}
+export function disposeProjectUi(pid, forget = false) { // project tab closed / project deleted: dispose its models (unsaved edits are gone) and drop ui[pid]; forget also removes the saved tab list
+  const u = uis.get(pid); uis.delete(pid);
+  for (const m of [...(u?.models.values() || [])]) { try { m.dispose(); } catch { /* already disposed */ } }
+  if (forget) { try { localStorage.removeItem('qubit.ui.' + pid); } catch { /* storage blocked */ } }
+}
+
 const GLOBAL = /^\/api\/(projects|assets|health)(?=\/|$)/;
 const pathOf = (url) => { try { return new URL(url, location.href).pathname; } catch { return String(url); } };
 const isGlobal = (url) => GLOBAL.test(pathOf(url));
@@ -187,6 +205,7 @@ function closeTab(id = state.active) { // closes the tab only; the project stays
   if (i < 0 || open.length < 2) return;
   const hadFocus = strip.contains(document.activeElement);
   open.splice(i, 1);
+  disposeProjectUi(id); // before setActive(): the handler must not park a project that is gone
   const next = id === state.active ? open[Math.min(i, open.length - 1)] : state.active;
   render(hadFocus ? next : '');
   if (id === state.active) setActive(next); else persist();
@@ -248,6 +267,7 @@ function startNew() {
 async function deleteProject(id) { // existing delete route, then drop its tab (+ activate a neighbour if it was the active one)
   const i = open.indexOf(id), wasActive = id === state.active;
   await call('remove', id);
+  disposeProjectUi(id, true);
   state.list = state.list.filter((p) => p?.id !== id);
   await reloadList().catch(() => {}); // sync with disk when possible
   open = open.filter((x) => state.list.some((p) => p?.id === x));
