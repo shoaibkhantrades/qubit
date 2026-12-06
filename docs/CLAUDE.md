@@ -340,7 +340,7 @@ qb/       user-facing library (import qb); show.py = result protocol; data/ = cr
           optimize: engine.py sweep.py sweepviews.py nb.py jit.py; verify.py
 frontend/ index.html app.css app.js ui.js results.js studio.js lang.js cells.js popout.html popout.js
 config/   assets.json (pinned libs), assets.lock.json (sha512, committed)
-workspace/  user code; only examples/ is tracked      data/  Parquet data root (gitignored, outside workspace/)
+workspace/  user code (tracked; put private work in workspace/private/, gitignored)      data/  Parquet data root (gitignored, outside workspace/)
 tests/    pytest + smoke.py (CI)      .qubit/  vendor + runtime data (gitignored)
 ```
 

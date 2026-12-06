@@ -1,3 +1,4 @@
+# environments, caches, build output
 .venv/
 .qubit/
 __pycache__/
@@ -5,11 +6,26 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 *.egg-info/
-dist/
+/dist/
+/build/
 .DS_Store
-workspace/*
-!workspace/.gitkeep
-!workspace/examples/
+Thumbs.db
+
+# secrets
+.env
+*.pem
+
+# large local data (market data comes from Binance Vision, sweep results are regenerable)
 /data/
 /sweeps/
 tests/e2e/shots/
+
+# workspace: YOUR research code is tracked.
+# Put anything you do NOT want on GitHub in workspace/private/ (never pushed).
+workspace/private/
+workspace/**/.ipynb_checkpoints/
+# big result files must not be committed by accident
+workspace/**/*.parquet
+workspace/**/*.npy
+workspace/**/*.npz
+workspace/**/*.zip
