@@ -5,6 +5,8 @@ All notable changes. Versions follow [semver](https://semver.org); the version l
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-06
+
 ### Added
 
 - **Release flow.** Every GitHub release now carries `get-qubit.sh` / `get-qubit.ps1` (version baked in), `qubit-X.tar.gz`, `qubit-X.zip` and

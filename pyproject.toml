@@ -1,6 +1,6 @@
 [project]
 name = "qubit"
-version = "1.0.0"
+version = "1.0.1"
 description = "Local, free, cross-platform quant research environment"
 urls = { Homepage = "https://github.com/shoaibkhantrades/qubit" }
 readme = "README.md"
