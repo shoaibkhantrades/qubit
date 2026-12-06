@@ -268,6 +268,9 @@ def test_tag_must_match_pyproject_lock_and_changelog(tmp_path):
 def test_bump_dates_changelog_commits_tags_and_rc_then_final(tmp_path):
     os.environ.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")  # CI runners have no git identity
     r = _repo(tmp_path / "r")
+    cl = r / "CHANGELOG.md"  # BUMP_FIXTURE: own changelog, independent of the real one
+    cl.write_text("# Changelog\n\n## [Unreleased]\n\n- test entry\n\n## [1.0.0] - 2026-01-01\n\n- old\n", "utf-8", newline="\n")
+    subprocess.run([*GIT, "-C", str(r), "commit", "-qam", "cl"], check=True)
     lk = r / "uv.lock"; lk.write_text(re.sub(r'(name = "qubit"\nversion = )"[^"]*"', r'\1"9.9.8"', lk.read_text("utf-8"), 1), "utf-8", newline="\n")
     subprocess.run([*GIT, "-C", str(r), "commit", "-qam", "lock"], check=True)  # what `uv lock` would have changed (uv is not run here)
     assert release.bump(r, "9.9.8", rc=1, lock=False) == "v9.9.8-rc1"
