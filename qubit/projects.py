@@ -6,7 +6,7 @@ strict pattern and then guarded against symlinks / junctions / path escapes, lik
 """
 from __future__ import annotations  # the `list` method below would otherwise shadow the builtin in later annotations
 
-import fnmatch, json, os, re, secrets, shutil, stat, threading, unicodedata
+import fnmatch, json, os, re, secrets, shutil, stat, threading, time, unicodedata, zipfile
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -29,6 +29,9 @@ ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 MAX_ID, MAX_NAME, MAX_OPEN = 48, 80, 1000
 _RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}  # Windows device names
 _KEYS = ("id", "name", "created_at", "updated_at")
+COLORS = ("red", "orange", "yellow", "green", "teal", "blue", "purple", "pink")  # optional ``color`` key of .qubit_project.json
+MAX_CLOSED = 10  # desktop_state.closed_stack: recently closed project tabs
+STATS_TTL = 5.0  # seconds a project's file_count / size_bytes / last_modified scan stays cached
 
 
 class ProjectError(Exception):
@@ -145,6 +148,7 @@ class ProjectManager:
         self.legacy = Path(legacy_workspace).resolve() if legacy_workspace is not None else None
         self.state_file = Path(state_file) if state_file is not None else self.root.parent / ".qubit" / "desktop_state.json"
         self._lock = threading.RLock()
+        self._stats: dict[str, tuple[float, dict]] = {}  # project id -> (monotonic time of scan, stats)
 
     # ---- helpers -------------------------------------------------------------------------------------------------
     def _ids(self) -> list[str]:
@@ -188,7 +192,10 @@ class ProjectManager:
         created = raw.get("created_at") if _ts_ok(raw.get("created_at")) else fallback
         updated = raw.get("updated_at") if _ts_ok(raw.get("updated_at")) else created
         meta = {"id": pid, "name": name.strip(), "created_at": created, "updated_at": updated}
-        if {k: raw.get(k) for k in _KEYS} != meta:
+        color = raw.get("color")
+        if color in COLORS:  # optional key, present only when set; unknown values (also list / dict junk) are repaired away
+            meta["color"] = color
+        if {k: raw.get(k) for k in (*_KEYS, "color")} != {**{k: meta[k] for k in _KEYS}, "color": meta.get("color")}:
             try:
                 _atomic_write(d / META, meta)
             except OSError:
@@ -196,7 +203,10 @@ class ProjectManager:
         return meta
 
     def _write_meta(self, d: Path, meta: dict) -> None:
-        _atomic_write(d / META, {k: meta[k] for k in _KEYS})
+        out = {k: meta[k] for k in _KEYS}
+        if meta.get("color"):  # optional key: only written when set, so old readers / files stay byte-compatible
+            out["color"] = meta["color"]
+        _atomic_write(d / META, out)
 
     # ---- startup -------------------------------------------------------------------------------------------------
     def ensure_default(self) -> None:
@@ -261,6 +271,40 @@ class ProjectManager:
                     continue  # unreadable folder: skip it instead of failing the whole list
         out.sort(key=lambda m: (m["id"] != "default", m["created_at"], m["id"]))
         return out
+
+    def list_with_stats(self) -> list[dict]:
+        """``list()`` plus file_count / size_bytes / last_modified per project (scanned outside the lock, cached ~5 s)."""
+        out = self.list()
+        for m in out:
+            m.setdefault("color", None)
+            m.update(self._project_stats(m["id"]))
+        return out
+
+    def _project_stats(self, pid: str) -> dict:
+        hit = self._stats.get(pid)
+        if hit is not None and time.monotonic() - hit[0] < STATS_TTL:
+            return hit[1]
+        d = self.root / pid
+        files = size = 0
+        newest = 0.0
+        for here, _dirs, names in self._kept(d):
+            for n in names:
+                try:
+                    st = (here / n).lstat()
+                except OSError:
+                    continue
+                files, size, newest = files + 1, size + st.st_size, max(newest, st.st_mtime)
+            if files >= IMPORT_MAX_FILES:  # keeps the scan bounded on huge folders (the count then reads as a floor)
+                break
+        if not newest:
+            try:
+                newest = d.stat().st_mtime
+            except OSError:
+                pass
+        stats = {"file_count": files, "size_bytes": size,
+                 "last_modified": datetime.fromtimestamp(newest, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ") if newest else None}
+        self._stats[pid] = (time.monotonic(), stats)
+        return stats
 
     def get(self, pid: str) -> tuple[dict, Path]:
         with self._lock:
@@ -328,6 +372,13 @@ class ProjectManager:
             return True
         return _is_link(parent / name)
 
+    def _kept(self, src: Path, onerror=None):
+        """os.walk over ``src`` yielding ``(folder, kept_dirs, kept_files)`` with the import ignore rules applied."""
+        for cur, dirs, names in os.walk(src, onerror=onerror):
+            here = Path(cur)
+            dirs[:] = [d for d in dirs if not self._import_skip(here, src, d)]
+            yield here, dirs, [n for n in names if not self._import_skip(here, src, n)]
+
     def _import_check(self, src) -> Path:
         if not isinstance(src, str) or not src.strip():
             raise ProjectError(400, "folder path is empty")
@@ -357,12 +408,8 @@ class ProjectManager:
         def fail(e):
             raise e
 
-        for cur, dirs, names in os.walk(src, onerror=fail):
-            here = Path(cur)
-            dirs[:] = [d for d in dirs if not self._import_skip(here, src, d)]
+        for here, _dirs, names in self._kept(src, fail):
             for n in names:
-                if self._import_skip(here, src, n):
-                    continue
                 files += 1
                 total += (here / n).lstat().st_size
                 if files > IMPORT_MAX_FILES:
@@ -375,17 +422,25 @@ class ProjectManager:
         """Copy any folder into a new project (the source is only read). Skips caches / VCS / env folders and big data files."""
         src = self._import_check(src_path)
         name = None if name is None else _clean_name(name)
-        with self._lock, _fs("import the folder"):
+        return self._copy_in(src, name, src.name or "Imported Project")
+
+    def _copy_in(self, src: Path, name: str | None, default_name: str, color: str | None = None,
+                 action: str = "import the folder") -> dict:
+        """Shared by import_folder and duplicate: measure (caps), copy with the ignore rules, write fresh metadata, claim the id."""
+        with self._lock, _fs(action):
             self.root.mkdir(parents=True, exist_ok=True)
             self._import_measure(src)
-            name = name if name is not None else self._unique_name(src.name or "Imported Project")
+            name = name if name is not None else self._unique_name(default_name)
             latest = max((m["created_at"] for m in self.list()), default="")
             pid = self._claim_id(name)
             tmp, dest = self.root / f".import-{secrets.token_hex(4)}.qubit-tmp", self.root / pid
             try:
                 shutil.copytree(src, tmp, symlinks=True,
                                 ignore=lambda cur, names: [n for n in names if self._import_skip(Path(cur), src, n)])
-                self._write_meta(tmp, self._new_meta(pid, name, latest))  # replaces any .qubit_project.json (never copied)
+                meta = self._new_meta(pid, name, latest)
+                if color:
+                    meta["color"] = color
+                self._write_meta(tmp, meta)  # replaces any .qubit_project.json (never copied)
                 os.rename(tmp, dest)  # fails if something took the id meanwhile; never overwrites
             except BaseException:
                 if os.path.lexists(tmp):  # remove the half-copied destination
@@ -405,6 +460,55 @@ class ProjectManager:
             self._write_meta(d, meta)  # the folder (= id) is untouched
             return meta
 
+    def update(self, pid: str, name: str | None = None, color: str | None = None, set_color: bool = False) -> dict:
+        """PATCH: change the display name and / or the color (``set_color`` tells "color: null" = clear from "not given").
+        The folder (= id) never changes. Names must be unique (case-insensitive) among projects."""
+        check_id(pid)
+        set_color = set_color or color is not None
+        if name is None and not set_color:
+            raise ProjectError(400, "nothing to change: send a name and / or a color")
+        if name is not None:
+            name = _clean_name(name)
+        if set_color and color is not None and color not in COLORS:
+            raise ProjectError(400, f"unknown color {color!r}; use null or one of: {', '.join(COLORS)}")
+        with self._lock, _fs("update the project"):
+            meta, d = self.get(pid)
+            if name is not None:
+                if any(m["id"] != pid and m["name"].lower() == name.lower() for m in self.list()):
+                    raise ProjectError(400, f'a project named "{name}" already exists')
+                meta["name"] = name
+            if set_color:
+                meta.pop("color", None)
+                if color is not None:
+                    meta["color"] = color
+            meta["updated_at"] = _now(meta["updated_at"])
+            self._write_meta(d, meta)
+            return meta
+
+    def duplicate(self, pid: str, name: str | None = None) -> dict:
+        """Copy a project with the import rules (ignored folders, caps); fresh metadata, same color. Default name "<name> copy"."""
+        with self._lock:
+            meta, d = self.get(pid)
+            if name is not None:
+                name = _clean_name(name)
+                if any(m["name"].lower() == name.lower() for m in self.list()):
+                    raise ProjectError(400, f'a project named "{name}" already exists')
+            return self._copy_in(d, name, meta["name"][:MAX_NAME - 5].rstrip() + " copy", meta.get("color"),
+                                 "duplicate the project")
+
+    def write_zip(self, pid: str, out) -> str:
+        """Write the project (import ignore rules, so never ``.qubit``) as a zip into the binary file object ``out``; returns its name."""
+        with self._lock:
+            meta, d = self.get(pid)
+        with _fs("export the project"), zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+            for here, dirs, names in self._kept(d):
+                rel = here.relative_to(d).as_posix()
+                if not dirs and not names and here != d:
+                    zf.writestr(rel + "/", b"")  # keep empty folders
+                for n in names:
+                    zf.write(here / n, (here / n).relative_to(d).as_posix())
+        return meta["name"]
+
     def delete(self, pid: str) -> None:
         with self._lock:
             d = self._dir(pid)
@@ -412,22 +516,29 @@ class ProjectManager:
                 raise ProjectError(400, "cannot delete the last project")
             with _fs("delete the project"):
                 tomb = self.root / f".deleted-{pid}-{secrets.token_hex(4)}"
+                self._stats.pop(pid, None)
                 os.rename(d, tomb)  # atomic; fails cleanly if Windows has the folder in use, and the project is gone at once
                 try:
                     shutil.rmtree(tomb, onexc=_force_remove)  # 3.12 rmtree never follows junctions/symlinks
                 except OSError:
                     pass  # leftovers are swept by ensure_default on the next start
 
-    # ---- desktop state (open project tabs + active one) ----------------------------------------------------------------
-    def _normalize(self, open_ids, active) -> dict:
+    # ---- desktop state (open project tabs + active one, pinned tabs, recently closed stack) ----------------------------
+    def _normalize(self, open_ids, active, pinned=None, closed=None) -> dict:
         order = [m["id"] for m in self.list()]
         if not order:
             return {"open": [], "active": None}
-        valid, seen, opened = set(order), set(), []
-        for i in open_ids if isinstance(open_ids, (list, tuple)) else ():
-            if isinstance(i, str) and i in valid and i not in seen:
-                seen.add(i)
-                opened.append(i)
+        valid = set(order)
+
+        def ids(v):  # valid, de-duplicated ids in the given order
+            seen, out = set(), []
+            for i in v if isinstance(v, (list, tuple)) else ():
+                if isinstance(i, str) and i in valid and i not in seen:
+                    seen.add(i)
+                    out.append(i)
+            return out
+
+        opened = ids(open_ids)
         if not opened:
             opened = [order[0]]  # nothing (valid) open: the first project
         act = active if isinstance(active, str) and active in valid else None
@@ -435,24 +546,46 @@ class ProjectManager:
             act = opened[0]
         elif act not in opened:
             opened.append(act)  # the active project is always an open one
-        return {"open": opened, "active": act}
+        stack = [i for i in ids(closed) if i not in opened][-MAX_CLOSED:]  # most recent last; an open project is not "closed"
+        state = {"open": opened, "active": act}
+        for key, val in (("pinned", ids(pinned)), ("closed_stack", stack)):
+            if val:  # optional keys, present only when non-empty: the shape of an old state file is unchanged
+                state[key] = val
+        return state
+
+    def _read_state(self) -> dict:
+        try:
+            raw = json.loads(self.state_file.read_text("utf-8"))
+        except (OSError, ValueError):
+            raw = None
+        return raw if isinstance(raw, dict) else {}  # old files simply lack pinned / closed_stack
 
     def get_state(self) -> dict:
         with self._lock:
-            try:
-                raw = json.loads(self.state_file.read_text("utf-8"))
-            except (OSError, ValueError):
-                raw = None
-            raw = raw if isinstance(raw, dict) else {}
-            return self._normalize(raw.get("open"), raw.get("active"))
+            raw = self._read_state()
+            return self._normalize(raw.get("open"), raw.get("active"), raw.get("pinned"), raw.get("closed_stack"))
 
-    def save_state(self, open_ids: list[str], active_id: str | None) -> dict:
+    def save_state(self, open_ids: list[str], active_id: str | None, pinned: list[str] | None = None,
+                   closed_stack: list[str] | None = None) -> dict:
+        """``pinned`` / ``closed_stack`` = None keeps the stored value (a client that only knows open / active changes nothing there)."""
         if not isinstance(open_ids, (list, tuple)) or len(open_ids) > MAX_OPEN:
             raise ProjectError(400, "invalid open projects")
         if active_id is not None and not isinstance(active_id, str):
             raise ProjectError(400, "invalid active project")
+        for v, what in ((pinned, "pinned projects"), (closed_stack, "closed projects")):
+            if v is not None and (not isinstance(v, (list, tuple)) or len(v) > MAX_OPEN):
+                raise ProjectError(400, f"invalid {what}")
         with self._lock, _fs("save the project state"):
-            state = self._normalize(open_ids, active_id)
+            old = self._read_state()
+            state = self._normalize(open_ids, active_id, old.get("pinned") if pinned is None else pinned,
+                                    old.get("closed_stack") if closed_stack is None else closed_stack)
             self.state_file.parent.mkdir(parents=True, exist_ok=True)
             _atomic_write(self.state_file, state)
             return state
+
+
+def zip_filename(name: str, fallback: str = "project") -> tuple[str, str]:
+    """``(ascii_name, full_name)`` for a Content-Disposition header: "<name>.zip" with characters Windows forbids replaced."""
+    full = re.sub(r'[\\/:*?"<>|\x00-\x1f\x7f]+', "_", name).strip(" .") or fallback
+    ascii_ = unicodedata.normalize("NFKD", full).encode("ascii", "ignore").decode("ascii").strip(" .") or fallback
+    return ascii_ + ".zip", full + ".zip"

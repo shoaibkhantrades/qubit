@@ -1,8 +1,9 @@
 """Qubit local server: FastAPI + WebSocket. Loopback only; Host/Origin checked; token required."""
-import asyncio, atexit, hashlib, mimetypes, os, secrets, shutil, signal, socket, subprocess, sys, threading, time, webbrowser
+import asyncio, atexit, hashlib, mimetypes, os, secrets, shutil, signal, socket, subprocess, sys, tempfile, threading, time, webbrowser
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -16,7 +17,7 @@ import itertools, json
 from . import FRONTEND, PROJECTS, ROOT, RUNS, VENDOR, WORKSPACE, __version__, lang, results, term
 from .session import Session
 from .paths import PathError, safe_path
-from .projects import ProjectError, ProjectManager
+from .projects import ProjectError, ProjectManager, zip_filename
 from .results import ResultError, RunStore
 from .runner import Runner, kill_children_on_exit
 
@@ -52,8 +53,17 @@ class PathBody(BaseModel):
     path: str
 
 
-class ProjectCreateBody(BaseModel):  # also used by PATCH /api/projects/{id} (rename)
+class ProjectCreateBody(BaseModel):
     name: str
+
+
+class ProjectPatchBody(BaseModel):  # PATCH /api/projects/{id}: any of name / color; "color": null clears it (unknown color -> 400)
+    name: str | None = None
+    color: str | None = None
+
+
+class ProjectDuplicateBody(BaseModel):
+    name: str | None = None
 
 
 class ProjectNewBody(BaseModel):  # POST /api/projects: required key, null = pick "New Project", "New Project 2", ...
@@ -68,6 +78,8 @@ class ProjectImportBody(BaseModel):
 class ProjectStateBody(BaseModel):  # which projects are open as tabs + which one is active (persisted in desktop_state.json)
     open: list[str] = []
     active: str | None = None
+    pinned: list[str] | None = None  # None = keep the stored value
+    closed_stack: list[str] | None = None
 
 
 class LangBody(BaseModel):  # editor language tools (Phase 7a): code of the open file + 1-based cursor position
@@ -347,7 +359,7 @@ def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, fr
 
     @app.get("/api/projects")
     def list_projects():
-        return {"projects": PM(pm.list), "state": PM(pm.get_state)}
+        return {"projects": PM(pm.list_with_stats), "state": PM(pm.get_state)}
 
     @app.post("/api/projects", status_code=201)
     def create_project(b: ProjectNewBody):
@@ -359,11 +371,40 @@ def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, fr
 
     @app.post("/api/projects/state")
     def save_project_state(b: ProjectStateBody):
-        return {"ok": True, "state": PM(pm.save_state, b.open, b.active)}
+        return {"ok": True, "state": PM(pm.save_state, b.open, b.active, b.pinned, b.closed_stack)}
 
     @app.patch("/api/projects/{project_id}")
-    def rename_project(project_id: str, b: ProjectCreateBody):
-        return PM(pm.rename, project_id, b.name)
+    def patch_project(project_id: str, b: ProjectPatchBody):
+        if "name" in b.model_fields_set and b.name is None:
+            raise HTTPException(400, "project name must be text")
+        return PM(pm.update, project_id, b.name, b.color, "color" in b.model_fields_set)
+
+    @app.post("/api/projects/{project_id}/duplicate", status_code=201)
+    def duplicate_project(project_id: str, b: ProjectDuplicateBody):
+        return PM(pm.duplicate, project_id, b.name)
+
+    @app.get("/api/projects/{project_id}/export")
+    def export_project(project_id: str):
+        tmp = tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024)  # small projects stay in memory, big ones spill to disk
+        try:
+            name = PM(pm.write_zip, project_id, tmp)
+            size = tmp.tell()
+            tmp.seek(0)
+        except BaseException:
+            tmp.close()
+            raise
+        ascii_name, full_name = zip_filename(name, project_id)
+
+        def chunks():
+            try:
+                while block := tmp.read(1 << 16):
+                    yield block
+            finally:
+                tmp.close()
+
+        return StreamingResponse(chunks(), media_type="application/zip", headers={
+            "Content-Length": str(size),
+            "Content-Disposition": f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(full_name, safe='')}"})
 
     @app.delete("/api/projects/{project_id}")
     async def delete_project(project_id: str):
@@ -654,9 +695,19 @@ class WindowApi:
     """JS bridge for the frameless title bar (window.pywebview.api.*). Only the public methods are exposed; the window handle is kept
     in a private attribute so pywebview does not walk into it."""
 
-    def __init__(self) -> None:
+    def __init__(self, projects: ProjectManager | None = None) -> None:
         self._window = None
         self._max = False
+        self._pm = projects  # project folder manager (set by _open_window); None = the project methods return None
+
+    def _project(self, pid):
+        """(meta, folder) of a project, or None when it is unknown / invalid / there is no manager."""
+        if self._pm is None:
+            return None
+        try:
+            return self._pm.get(pid)
+        except ProjectError:
+            return None
 
     def _bind(self, window) -> None:
         self._window = window
@@ -702,13 +753,59 @@ class WindowApi:
             return None
         return str(res if isinstance(res, str) else res[0])
 
+    def get_project_path(self, pid: str) -> str | None:
+        """Absolute path of the project folder (None when the project does not exist)."""
+        found = self._project(pid)
+        return None if found is None else str(found[1])
+
+    def reveal_project(self, pid: str) -> bool:
+        """Open the project folder in Explorer / Finder / the file manager. False when it does not exist or cannot be opened."""
+        found = self._project(pid)
+        if found is None:
+            return False
+        try:
+            reveal(found[1])
+        except OSError:
+            return False
+        return True
+
+    def save_project_zip(self, pid: str) -> str | None:
+        """Ask where to save "<name>.zip", write the project export there; returns the path, or None when cancelled / unavailable."""
+        found = self._project(pid)
+        if found is None or self._window is None:
+            return None
+        import webview
+        kind = getattr(getattr(webview, "FileDialog", None), "SAVE", None)  # pywebview >= 5.3 enum; older: webview.SAVE_DIALOG
+        if kind is None:
+            kind = webview.SAVE_DIALOG
+        try:
+            res = self._window.create_file_dialog(kind, save_filename=zip_filename(found[0]["name"], pid)[1],
+                                                  file_types=("Zip archive (*.zip)",))
+        except Exception:
+            return None
+        if not res:
+            return None
+        path = Path(res if isinstance(res, str) else res[0])
+        if path.suffix.lower() != ".zip":
+            path = path.with_name(path.name + ".zip")
+        try:
+            with open(path, "wb") as f:
+                self._pm.write_zip(pid, f)
+        except (OSError, ProjectError) as e:
+            try:
+                path.unlink()  # no half-written archive left behind
+            except OSError:
+                pass
+            raise RuntimeError(f"Cannot save the zip: {getattr(e, 'strerror', None) or getattr(e, 'message', None) or e}") from e
+        return str(path)
+
     def close(self) -> None:
         """destroy() ends webview.start(); serve() then runs the normal shutdown (stop children, uvicorn lifespan)."""
         if self._window is not None:
             self._window.destroy()
 
 
-def _open_window(url: str) -> bool:
+def _open_window(url: str, projects: ProjectManager | None = None) -> bool:
     """Show Qubit in a native pywebview window; blocks until the window is closed. False = no GUI available (caller falls back).
     The window is frameless (the page draws its own title bar); QUBIT_NATIVE_FRAME=1 restores the native frame."""
     try:
@@ -720,7 +817,7 @@ def _open_window(url: str) -> bool:
         store = ROOT / ".qubit" / "webview"  # fixed profile dir: localStorage (theme/tabs/layout) survives restarts
         store.mkdir(parents=True, exist_ok=True)
         native = os.environ.get("QUBIT_NATIVE_FRAME") == "1"
-        api = None if native else WindowApi()  # no bridge with the native frame: the page then keeps its own window buttons hidden
+        api = None if native else WindowApi(projects)  # no bridge with the native frame: the page then keeps its own window buttons hidden
         win = webview.create_window("Qubit", url, width=1440, height=900, min_size=(900, 600), resizable=True,
                                     frameless=not native, easy_drag=False, js_api=api)
         if api is not None:
@@ -763,7 +860,7 @@ def serve(port: int = 0, open_browser: bool = True, workspace: Path = WORKSPACE,
         if not _wait_ready(uv_server, thread, port):
             sys.exit("ERROR: the Qubit server did not start")
         if open_browser:
-            if use_browser or not _open_window(url):
+            if use_browser or not _open_window(url, app.state.projects):
                 webbrowser.open(url)
                 while thread.is_alive():  # browser mode: serve until Ctrl+C
                     thread.join(0.5)

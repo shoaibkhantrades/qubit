@@ -424,7 +424,7 @@ def test_api_list_shape(client):
     j = r.json()
     assert set(j) == {"projects", "state"} and j["state"] == {"open": ["default"], "active": "default"}
     assert j["projects"][0]["id"] == "default" and j["projects"][0]["name"] == "Default"
-    assert set(j["projects"][0]) == {"id", "name", "created_at", "updated_at"}
+    assert set(j["projects"][0]) == {"id", "name", "created_at", "updated_at", "color", "file_count", "size_bytes", "last_modified"}
 
 
 def test_api_crud(client):
@@ -887,3 +887,258 @@ def test_window_api_pick_folder(monkeypatch):
     assert api.pick_folder() is None and seen[-1] == 7  # new enum, cancelled
     api._bind(Win("D:/y"))
     assert api.pick_folder() == "D:/y"
+
+
+# ---- Step 1.4e-1: color / patch, duplicate, export, extended desktop state, stats ------------------------------------
+
+def _zip_names(data):
+    import io
+    import zipfile
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        assert z.testzip() is None
+        return sorted(z.namelist())
+
+
+def test_update_color_and_name_validation(pm):
+    pm.create("Alpha")
+    pm.create("Beta")
+    r = pm.update("alpha", color="teal")
+    assert r["color"] == "teal" and json.loads((pm.root / "alpha" / META).read_text("utf-8"))["color"] == "teal"
+    assert pm.get("alpha")[0]["color"] == "teal"
+    r = pm.update("alpha", name="Gamma")  # name only: color untouched, id / folder stable
+    assert r["id"] == "alpha" and r["name"] == "Gamma" and r["color"] == "teal" and (pm.root / "alpha").is_dir()
+    r = pm.update("alpha", color=None, set_color=True)
+    assert "color" not in r and "color" not in json.loads((pm.root / "alpha" / META).read_text("utf-8"))
+    for bad in ("magenta", "", "TEAL", 5):
+        with pytest.raises(ProjectError) as e:
+            pm.update("alpha", color=bad, set_color=True)
+        assert e.value.status == 400 and "color" in e.value.message
+    for bad in ("", "  ", "x" * 81, "beta", " BETA "):  # empty, too long, duplicate (case-insensitive)
+        with pytest.raises(ProjectError) as e:
+            pm.update("alpha", name=bad)
+        assert e.value.status == 400 and e.value.message
+    assert pm.update("alpha", name="gamma")["name"] == "gamma"  # its own name is not a duplicate
+    with pytest.raises(ProjectError) as e:
+        pm.update("alpha")
+    assert e.value.status == 400
+    with pytest.raises(ProjectError) as e:
+        pm.update("ghost", color="red", set_color=True)
+    assert e.value.status == 404
+
+
+def test_unknown_color_in_file_is_repaired_and_old_files_load(pm):
+    pm.create("Old")
+    meta_file = pm.root / "old" / META
+    raw = json.loads(meta_file.read_text("utf-8"))
+    raw["color"] = "chartreuse"
+    meta_file.write_text(json.dumps(raw), "utf-8")
+    assert "color" not in pm.get("old")[0] and "color" not in json.loads(meta_file.read_text("utf-8"))
+    raw.pop("color")
+    meta_file.write_text(json.dumps(raw), "utf-8")  # a file without the key (all files before this step)
+    assert pm.get("old")[0]["name"] == "Old"
+
+
+def test_duplicate_names_ignores_and_source_untouched(pm, tmp_path):
+    src = pm.import_folder(str(_src(tmp_path)), "Orig")
+    pm.update(src["id"], color="pink")
+    before = _tree(pm.root / "orig")
+    meta_before = (pm.root / "orig" / META).read_text("utf-8")
+    (pm.root / "orig" / ".git").mkdir(exist_ok=True)  # ignored in the source -> must not be copied
+    (pm.root / "orig" / ".git" / "x").write_text("x", "utf-8")
+    c1 = pm.duplicate("orig")
+    assert c1["name"] == "Orig copy" and c1["id"] == "orig-copy" and c1["color"] == "pink"
+    assert c1["created_at"] != src["created_at"] and c1["id"] != src["id"]
+    assert pm.duplicate("orig")["name"] == "Orig copy 2"
+    assert pm.duplicate("orig-copy")["name"] == "Orig copy copy"
+    dst = pm.root / "orig-copy"
+    got = _tree(dst)
+    assert {"a.py", "sub", "sub/b.txt", META} <= set(got)
+    for junk in (".git", ".venv", "venv", "node_modules", ".qubit", "sub/__pycache__", "c.pyc", "d.parquet", "e.npy", "sub/f.pyc"):
+        assert junk not in got, junk
+    assert json.loads((dst / META).read_text("utf-8"))["id"] == "orig-copy"
+    assert _tree(pm.root / "orig") == sorted(before + [".git", ".git/x"])  # source only has what the test added
+    assert (pm.root / "orig" / META).read_text("utf-8") == meta_before
+    assert pm.duplicate("orig", "Mine")["name"] == "Mine"
+    for bad in ("", "x" * 81, "mine", "ORIG"):
+        with pytest.raises(ProjectError) as e:
+            pm.duplicate("orig", bad)
+        assert e.value.status == 400
+    with pytest.raises(ProjectError) as e:
+        pm.duplicate("ghost")
+    assert e.value.status == 404
+
+
+def test_duplicate_uses_import_caps_and_cleans_up(pm, tmp_path, monkeypatch):
+    pm.import_folder(str(_src(tmp_path)), "Orig")
+    monkeypatch.setenv("QUBIT_IMPORT_MAX_MB", "0.000001")
+    with pytest.raises(ProjectError) as e:
+        pm.duplicate("orig")
+    assert e.value.status == 400 and "limit" in e.value.message
+    assert [p["id"] for p in pm.list()] == ["default", "orig"]
+    assert not [n for n in os.listdir(pm.root) if n.endswith(".qubit-tmp")]
+
+
+def test_write_zip_contents_and_exclusions(pm, tmp_path):
+    import io
+    pm.import_folder(str(_src(tmp_path)), "Orig")
+    (pm.root / "orig" / "empty").mkdir()
+    for d in (".git", ".qubit", "node_modules"):
+        (pm.root / "orig" / d).mkdir(exist_ok=True)
+        (pm.root / "orig" / d / "z.txt").write_text("z", "utf-8")
+    buf = io.BytesIO()
+    assert pm.write_zip("orig", buf) == "Orig"
+    names = _zip_names(buf.getvalue())
+    assert names == ["a.py", "empty/", "sub/b.txt"]  # no metadata file, no ignored dirs / patterns
+    import zipfile
+    assert zipfile.ZipFile(io.BytesIO(buf.getvalue())).read("a.py") == b"print('a')\n"
+    with pytest.raises(ProjectError) as e:
+        pm.write_zip("ghost", io.BytesIO())
+    assert e.value.status == 404
+
+
+def test_zip_filename():
+    from qubit.projects import zip_filename
+    assert zip_filename("My Proj") == ("My Proj.zip", "My Proj.zip")
+    assert zip_filename('a/b:c*"d') == ("a_b_c_d.zip", "a_b_c_d.zip")
+    assert zip_filename("Café") == ("Cafe.zip", "Café.zip")
+    assert zip_filename("日本語", "jp") == ("jp.zip", "日本語.zip")
+    assert zip_filename("  ..  ", "x") == ("x.zip", "x.zip")
+
+
+def test_state_backward_compatible_and_new_keys(pm):
+    pm.create("Two")
+    pm.create("Three")
+    pm.state_file.parent.mkdir(parents=True, exist_ok=True)
+    pm.state_file.write_text('{"open": ["two"], "active": "two"}', "utf-8")  # file written before this step
+    assert pm.get_state() == {"open": ["two"], "active": "two"}
+    # old-style save (no pinned / closed_stack) keeps what is stored
+    s = pm.save_state(["two", "default"], "two", ["three", "ghost", "three", 5], ["default", "three", "three"])
+    assert s == {"open": ["two", "default"], "active": "two", "pinned": ["three"], "closed_stack": ["three"]}  # open ids are not "closed"
+    assert pm.save_state(["two"], "two") == {"open": ["two"], "active": "two", "pinned": ["three"], "closed_stack": ["three"]}
+    assert json.loads(pm.state_file.read_text("utf-8")) == pm.get_state()
+    assert ProjectManager(pm.root, state_file=pm.state_file).get_state() == pm.get_state()
+    assert pm.save_state(["two"], "two", [], [])  == {"open": ["two"], "active": "two"}  # [] clears
+    for junk in ('{"open": ["two"], "active": "two", "pinned": "three", "closed_stack": {"a": 1}}',):
+        pm.state_file.write_text(junk, "utf-8")
+        assert pm.get_state() == {"open": ["two"], "active": "two"}
+    for bad in ("x", 5, ["a"] * 1001):
+        with pytest.raises(ProjectError) as e:
+            pm.save_state(["two"], "two", bad)
+        assert e.value.status == 400
+        with pytest.raises(ProjectError):
+            pm.save_state(["two"], "two", None, bad)
+
+
+def test_state_closed_stack_limit_and_deleted_ids_dropped(pm):
+    ids = [pm.create(f"P{i}")["id"] for i in range(14)]
+    s = pm.save_state(["default"], "default", ids[:2], ids)
+    assert s["closed_stack"] == ids[-10:] and s["pinned"] == ids[:2]  # most recent 10, newest last
+    pm.delete(ids[0])
+    pm.delete(ids[-1])
+    s = pm.get_state()
+    assert ids[0] not in s["pinned"] and ids[-1] not in s["closed_stack"] and ids[0] not in s["closed_stack"]
+    assert s["pinned"] == [ids[1]] and s["closed_stack"] == ids[-10:-1]
+
+
+def test_list_with_stats_scan_and_cache(pm, tmp_path, monkeypatch):
+    import time as _t
+    from qubit import projects as P
+    pm.import_folder(str(_src(tmp_path)), "Orig")
+    (pm.root / "orig" / ".qubit").mkdir(exist_ok=True)
+    row = next(p for p in pm.list_with_stats() if p["id"] == "orig")
+    assert row["file_count"] == 2 and row["size_bytes"] == len("print('a')\n") + 1  # a.py + sub/b.txt; ignored + metadata not counted
+    assert row["color"] is None and row["last_modified"].endswith("Z")
+    (pm.root / "orig" / "new.py").write_text("12345", "utf-8")
+    assert next(p for p in pm.list_with_stats() if p["id"] == "orig")["file_count"] == 2  # cached
+    clock = [_t.monotonic()]
+    monkeypatch.setattr(P.time, "monotonic", lambda: clock[0] + P.STATS_TTL + 1)
+    assert next(p for p in pm.list_with_stats() if p["id"] == "orig")["file_count"] == 3  # expired -> rescanned
+    assert "file_count" not in pm.list()[0]  # plain list() stays cheap
+
+
+def test_api_patch_duplicate_export(client, tmp_path):
+    client.post("/api/projects", headers=H, json={"name": "Alpha"})
+    client.post("/api/projects", headers=H, json={"name": "Beta"})
+    r = client.patch("/api/projects/alpha", headers=H, json={"color": "green"})
+    assert r.status_code == 200 and r.json()["color"] == "green" and r.json()["name"] == "Alpha"
+    r = client.patch("/api/projects/alpha", headers=H, json={"color": "green", "name": "Renamed"})
+    assert r.json()["id"] == "alpha" and r.json()["name"] == "Renamed" and r.json()["color"] == "green"
+    assert "color" not in client.patch("/api/projects/alpha", headers=H, json={"color": None}).json()
+    for body, frag in (({"color": "magenta"}, "color"), ({"name": "beta"}, "already exists"), ({"name": ""}, "empty"),
+                       ({"name": None}, "text"), ({}, "nothing")):
+        r = client.patch("/api/projects/alpha", headers=H, json=body)
+        assert r.status_code == 400 and frag in r.json()["detail"], body
+    assert client.patch("/api/projects/ghost", headers=H, json={"color": "red"}).status_code == 404
+
+    items = {p["id"]: p for p in client.get("/api/projects", headers=H).json()["projects"]}
+    assert items["alpha"]["file_count"] == 1 and items["alpha"]["size_bytes"] == len("import qb\n") and items["alpha"]["color"] is None
+
+    client.patch("/api/projects/alpha", headers=H, json={"color": "blue"})
+    (client.tmp / "projects" / "alpha" / ".git").mkdir()
+    (client.tmp / "projects" / "alpha" / ".git" / "x").write_text("x", "utf-8")
+    r = client.post("/api/projects/alpha/duplicate", headers=H, json={})
+    assert r.status_code == 201 and r.json()["name"] == "Renamed copy" and r.json()["color"] == "blue"
+    assert (client.tmp / "projects" / "renamed-copy" / "main.py").is_file() and not (client.tmp / "projects" / "renamed-copy" / ".git").exists()
+    assert client.post("/api/projects/alpha/duplicate", headers=H, json={"name": "Beta"}).status_code == 400
+    assert client.post("/api/projects/ghost/duplicate", headers=H, json={}).status_code == 404
+
+    r = client.get("/api/projects/alpha/export", headers=H)
+    assert r.status_code == 200 and r.headers["content-type"] == "application/zip"
+    assert 'filename="Renamed.zip"' in r.headers["content-disposition"]
+    assert _zip_names(r.content) == ["main.py"]
+    assert client.get("/api/projects/ghost/export", headers=H).status_code == 404
+    assert client.get("/api/projects/alpha/export").status_code == 401
+
+    r = client.post("/api/projects/state", headers=H, json={"open": ["alpha"], "active": "alpha", "pinned": ["beta"], "closed_stack": ["default"]})
+    assert r.json()["state"] == {"open": ["alpha"], "active": "alpha", "pinned": ["beta"], "closed_stack": ["default"]}
+    r = client.post("/api/projects/state", headers=H, json={"open": ["alpha"], "active": "alpha"})  # old client: keeps both
+    assert r.json()["state"]["pinned"] == ["beta"]
+    assert client.get("/api/projects", headers=H).json()["state"]["closed_stack"] == ["default"]
+    assert client.post("/api/projects/state", headers=H, json={"open": [], "pinned": "beta"}).status_code == 422
+
+
+def test_window_api_project_methods(monkeypatch, tmp_path):
+    import sys
+    import types
+    from qubit import server
+    from qubit.server import WindowApi
+    m = ProjectManager(tmp_path / "projects", state_file=tmp_path / "s.json")
+    m.ensure_default()
+    m.create("A/B: Name")
+    api = WindowApi(m)
+    assert api.get_project_path("default") == str((tmp_path / "projects" / "default").resolve())
+    assert api.get_project_path("ghost") is None and api.get_project_path("../x") is None and WindowApi().get_project_path("default") is None
+    opened = []
+    monkeypatch.setattr(server, "reveal", lambda p: opened.append(p))
+    assert api.reveal_project("default") is True and opened == [(tmp_path / "projects" / "default").resolve()]
+    assert api.reveal_project("ghost") is False
+
+    wv = types.ModuleType("webview")
+    wv.SAVE_DIALOG = 30
+    monkeypatch.setitem(sys.modules, "webview", wv)
+    seen = []
+
+    class Win:
+        def __init__(self, res):
+            self.res = res
+
+        def create_file_dialog(self, kind, *a, **kw):
+            seen.append((kind, kw))
+            return self.res
+
+    assert api.save_project_zip("default") is None  # no window yet
+    out = tmp_path / "out" / "x"
+    out.parent.mkdir()
+    api._bind(Win((str(out),)))  # old enum, tuple result, missing .zip suffix gets added
+    assert api.save_project_zip("a-b-name") == str(out) + ".zip" and seen[0][0] == 30
+    assert seen[0][1]["save_filename"] == "A_B_ Name.zip"
+    assert _zip_names((tmp_path / "out" / "x.zip").read_bytes()) == ["main.py"]
+    wv.FileDialog = types.SimpleNamespace(SAVE=9)
+    api._bind(Win(str(tmp_path / "out" / "y.zip")))  # new enum, str result
+    assert api.save_project_zip("default") == str(tmp_path / "out" / "y.zip") and seen[-1][0] == 9
+    api._bind(Win(None))
+    assert api.save_project_zip("default") is None  # cancelled
+    api._bind(Win(str(tmp_path / "missing-dir" / "z.zip")))
+    with pytest.raises(RuntimeError):
+        api.save_project_zip("default")
+    assert api.save_project_zip("ghost") is None
