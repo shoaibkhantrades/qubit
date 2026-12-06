@@ -8,7 +8,7 @@ from __future__ import annotations  # the `list` method below would otherwise sh
 
 import json, os, re, secrets, shutil, stat, threading, unicodedata
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 META = ".qubit_project.json"
@@ -58,8 +58,19 @@ def slugify(name: str, taken=()) -> str:
         n += 1
 
 
-def _now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+def _now(after: str = "") -> str:
+    """Current UTC time as ISO text, forced to be strictly later than ``after``: the Windows clock can repeat a value,
+    and equal timestamps would lose creation order / "was it modified" information."""
+    now = datetime.now(timezone.utc)
+    try:
+        prev = datetime.fromisoformat(after) if after else None
+        if prev is not None and prev.tzinfo is None:
+            prev = prev.replace(tzinfo=timezone.utc)
+    except ValueError:
+        prev = None
+    if prev is not None and now <= prev:
+        now = prev + timedelta(microseconds=1)
+    return now.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def _ts_ok(v) -> bool:
@@ -144,8 +155,8 @@ class ProjectManager:
             raise ProjectError(400, "path is outside the projects folder")
         return full
 
-    def _new_meta(self, pid: str, name: str) -> dict:
-        now = _now()
+    def _new_meta(self, pid: str, name: str, after: str = "") -> dict:
+        now = _now(after)
         return {"id": pid, "name": name, "created_at": now, "updated_at": now}
 
     def _read_meta(self, d: Path, pid: str) -> dict:
@@ -249,6 +260,7 @@ class ProjectManager:
         name = _clean_name(name)
         with self._lock, _fs("create the project"):
             self.root.mkdir(parents=True, exist_ok=True)
+            latest = max((m["created_at"] for m in self.list()), default="")  # before mkdir: the new folder must not be listed yet
             taken = set(os.listdir(self.root))
             while True:
                 pid = slugify(name, taken)
@@ -260,7 +272,7 @@ class ProjectManager:
                     taken.add(pid)
             try:
                 (d / "main.py").write_bytes(STARTER.encode("utf-8"))
-                meta = self._new_meta(pid, name)
+                meta = self._new_meta(pid, name, latest)
                 self._write_meta(d, meta)
             except BaseException:
                 shutil.rmtree(d, ignore_errors=True)
@@ -272,7 +284,7 @@ class ProjectManager:
         name = _clean_name(name)
         with self._lock, _fs("rename the project"):
             meta, d = self.get(pid)
-            meta["name"], meta["updated_at"] = name, _now()
+            meta["name"], meta["updated_at"] = name, _now(meta["updated_at"])
             self._write_meta(d, meta)  # the folder (= id) is untouched
             return meta
 

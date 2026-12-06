@@ -183,6 +183,27 @@ def test_list_order_default_first_then_created(pm):
     assert set(pm.list()[0]) == {"id", "name", "created_at", "updated_at"}
 
 
+def test_order_and_timestamps_survive_a_stuck_clock(pm, monkeypatch):
+    """Windows can return the same time twice: creation order and updated_at must still be strictly increasing."""
+    import qubit.projects as mod
+    from datetime import datetime, timezone
+
+    class Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2000, 1, 1, tzinfo=timezone.utc)
+
+    monkeypatch.setattr(mod, "datetime", Frozen)
+    for n in ("zeta", "alpha", "mid"):
+        pm.create(n)
+    assert [p["id"] for p in pm.list()] == ["default", "zeta", "alpha", "mid"]
+    stamps = [p["created_at"] for p in pm.list()]
+    assert stamps == sorted(set(stamps))
+    r1 = pm.rename("zeta", "Z1")
+    r2 = pm.rename("zeta", "Z2")
+    assert r1["updated_at"] < r2["updated_at"]
+
+
 def test_list_repairs_corrupt_metadata(pm):
     pm.create("Fix Me")
     (pm.root / "fix-me" / META).write_text("{not json", "utf-8")
