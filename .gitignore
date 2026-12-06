@@ -29,3 +29,4 @@ workspace/**/*.parquet
 workspace/**/*.npy
 workspace/**/*.npz
 workspace/**/*.zip
+projects/
