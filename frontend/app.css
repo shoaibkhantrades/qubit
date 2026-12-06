@@ -68,7 +68,7 @@ kbd{font:11px/1 var(--mono);padding:2px 5px;border:1px solid var(--line2);border
 #top{--tb:color-mix(in srgb,var(--panel) 93%,var(--text));position:relative;display:flex;align-items:center;padding:0;overflow:hidden;background:var(--tb);box-shadow:inset 0 -1px 0 var(--line);user-select:none;-webkit-user-select:none}
 #top::after{content:"";position:absolute;left:-120px;bottom:0;width:120px;height:2px;background:linear-gradient(90deg,var(--g1),var(--g2));opacity:0}
 #app[data-s=running] #top::after{opacity:1;animation:sweep 1.5s linear infinite}
-.brand{display:block;align-self:stretch;flex:none;padding:0 16px 0 14px;font:700 16px/var(--top-h) var(--head);letter-spacing:-.01em;white-space:nowrap} /* block, NOT flex: a flex container turns .wm::after (the underscore) into a vertically centred flex item = a dash */#top .brand{font-size:15px}.brand *{pointer-events:none}
+.brand{display:block;align-self:stretch;flex:none;padding:0 16px 0 14px;font:700 16px/var(--top-h) var(--head);letter-spacing:-.01em;white-space:nowrap} /* block, NOT flex: a flex container turns .wm::after (the underscore) into a vertically centred flex item = a dash */#top .brand{font:700 15px/var(--top-h) var(--head);letter-spacing:-.02em}.brand *{pointer-events:none}
 .wm{font:700 18px var(--head);letter-spacing:-.02em;white-space:nowrap}.wm b{font-weight:700;background:linear-gradient(135deg,var(--g1),var(--g2));-webkit-background-clip:text;background-clip:text;color:transparent}
 .wm::after{content:"";display:inline-block;width:.42em;height:.09em;margin-left:.1em;background:var(--accent);vertical-align:baseline}.wm.big{font-size:38px}
 #crumb{margin-left:12px;color:var(--dim);font:12px var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -246,12 +246,12 @@ dialog input:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 1px var
 .pb-nav[hidden]{display:none}.pb-nav svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}.pb-nav:hover{color:var(--accent)}
 #pb-l{left:0;justify-content:start;padding-left:3px;background:linear-gradient(90deg,var(--tb) 55%,transparent)}
 #pb-r{right:0;justify-content:end;padding-right:3px;background:linear-gradient(270deg,var(--tb) 55%,transparent)}
-/* tabs (original slim pills). EVERY tab carries a colour (--pc; projects.js falls back to an automatic palette colour), so each one reads against the row: tinted body + a 3px top bar in its colour */
-.pb-tab{--pc:var(--accent);position:relative;display:flex;align-items:center;gap:6px;flex:0 1 200px;min-width:96px;max-width:200px;height:28px;padding:0 4px 0 10px;border-radius:6px 6px 0 0;color:var(--text);background:color-mix(in srgb,var(--pc) 13%,transparent);cursor:default;white-space:nowrap;font-size:12px;transition:background .12s,color .12s,transform .15s}
-.pb-tab::before{content:"";position:absolute;left:0;right:0;top:0;height:3px;border-radius:6px 6px 0 0;background:var(--pc);opacity:.6;transition:opacity .12s}
-.pb-tab:not(.on):hover{background:color-mix(in srgb,var(--pc) 22%,transparent)}.pb-tab:not(.on):hover::before{opacity:.9}
+/* tabs (original slim pills). Every tab body is the same neutral surface; ONLY the 3px top bar carries the tab's colour (--pc; projects.js falls back to an automatic palette colour). Active tab = brighter surface */
+.pb-tab{--pc:var(--accent);position:relative;display:flex;align-items:center;gap:6px;flex:0 1 200px;min-width:96px;max-width:200px;height:28px;padding:0 4px 0 10px;border-radius:6px 6px 0 0;color:var(--text);background:color-mix(in srgb,var(--text) 6%,transparent);cursor:default;white-space:nowrap;font-size:12px;transition:background .12s,color .12s,transform .15s}
+.pb-tab::before{content:"";position:absolute;left:0;right:0;top:0;height:3px;border-radius:6px 6px 0 0;background:var(--pc);opacity:.75;transition:opacity .12s}
+.pb-tab:not(.on):hover{background:color-mix(in srgb,var(--text) 11%,transparent)}.pb-tab:not(.on):hover::before{opacity:1}
 .pb-tab:not(.on){color:color-mix(in srgb,var(--text) 78%,var(--dim))}
-.pb-tab.on{height:32px;background:color-mix(in srgb,var(--pc) 20%,var(--panel));color:var(--text)}.pb-tab.on::before{opacity:1}
+.pb-tab.on{height:32px;background:color-mix(in srgb,var(--accent) 12%,var(--panel));color:var(--text);font-weight:500;box-shadow:0 -1px 0 color-mix(in srgb,var(--pc) 35%,transparent) inset}.pb-tab.on::before{opacity:1}
 .pb-tab:focus-visible{outline-offset:-2px}
 .pb-tab .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .pb-tab .dot{display:none;flex:none;color:var(--accent)}.pb-tab[data-run] .dot{display:block;animation:pulse 1.2s ease-in-out infinite}
@@ -267,7 +267,7 @@ dialog input:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 1px var
 .pb-tab.pinned.ren{flex:0 1 200px;min-width:150px;width:auto;padding:0 6px;justify-content:flex-start}.pb-tab.pinned.ren .pin{display:none}
 .pb-tab.cyc{background:var(--hover);color:var(--text);box-shadow:inset 0 0 0 1px var(--accent)}
 #pb-tabs.dragging,#pb-tabs.dragging .pb-tab{cursor:grabbing}
-.pb-tab.drag{z-index:2;transition:none;background:color-mix(in srgb,var(--pc) 20%,var(--panel));box-shadow:var(--lift-sh);scale:1.03}
+.pb-tab.drag{z-index:2;transition:none;background:color-mix(in srgb,var(--accent) 12%,var(--panel));box-shadow:var(--lift-sh);scale:1.03}
 /* header icon buttons (layout toggles, theme, +, All Projects): one 28px round-rect, 16px icons, accent tint when pressed */
 #top .ib{width:28px;height:28px;border-radius:7px;transition:background .15s,color .15s,box-shadow .15s}
 #top .ib .ic svg,#top .ib svg{width:16px;height:16px}
