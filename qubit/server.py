@@ -1,6 +1,7 @@
 """Qubit local server: FastAPI + WebSocket. Loopback only; Host/Origin checked; token required."""
 import asyncio, atexit, hashlib, mimetypes, os, secrets, shutil, signal, socket, subprocess, sys, threading, time, webbrowser
 from contextlib import asynccontextmanager, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 import uvicorn
@@ -68,6 +69,15 @@ class LangBody(BaseModel):  # editor language tools (Phase 7a): code of the open
     resolve: str = ""  # complete: name of the item whose documentation is wanted
 
 
+@dataclass
+class ProjectContext:
+    """Everything one workspace needs at runtime: its folder, its run history, its fresh-process runner and its long-lived session."""
+    workspace: Path
+    store: RunStore
+    runner: Runner
+    session: Session
+
+
 @contextmanager
 def fs_errors(action: str):
     """OS failures (permission denied, file in use on Windows, a file where a folder is expected) become a readable 400, not a bare 500."""
@@ -108,6 +118,9 @@ def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, fr
     runner = Runner(workspace, runs=store)
     session = Session(workspace, store)  # Phase 7b: one long-lived Python process shared by every tab
     atexit.register(session.kill)
+    legacy = ProjectContext(workspace, store, runner, session)  # used when no project is named (the pre-project API, unchanged)
+    project_contexts: dict[str, ProjectContext] = {}  # project id -> its own workspace / RunStore / Runner / Session (created lazily)
+    ctx_lock = threading.Lock()  # sync endpoints run in a thread pool
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
     origins = {f"http://{h}" for h in hosts}
 
@@ -118,18 +131,25 @@ def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, fr
     def authed(tok: str) -> bool:
         return bool(tok) and secrets.compare_digest(tok.encode(), token.encode())
 
+    def stop_all() -> None:  # server stop: no run child / session survives, in the legacy context or in any project
+        with ctx_lock:
+            ctxs = [legacy, *project_contexts.values()]
+        for c in ctxs:
+            c.runner.stop()
+            c.session.kill()
+
     @asynccontextmanager
     async def lifespan(_):
         lang.preload(workspace)  # Jedi warm-up (numpy/polars/qb) in the background
         yield
-        runner.stop()
-        session.kill()
-        for p in list(terms):  # server stop: no shell survives
+        stop_all()
+        for p in list(terms):  # no shell survives
             p.kill()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.runner, app.state.session, terms = runner, session, set()
-    app.state.projects = pm
+    term_owner: dict = {}  # Pty -> project id of the terminal (only terminals opened with ?project=)
+    app.state.projects, app.state.project_contexts, app.state.stop_all = pm, project_contexts, stop_all
     app.add_middleware(GZipMiddleware, minimum_size=1024)
 
     @app.middleware("http")
@@ -148,11 +168,45 @@ def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, fr
                              "Referrer-Policy": "no-referrer"})
         return resp
 
-    def P(rel: str) -> Path:
+    def P_for(ws_root: Path, rel: str) -> Path:
         try:
-            return safe_path(workspace, rel)
+            return safe_path(ws_root, rel)
         except PathError as e:
             raise HTTPException(400, str(e))
+
+    def project_of(src, project: str | None = None) -> str:
+        """Project id named by the request: explicit argument, ``?project=`` query param or ``X-Qubit-Project`` header ('' = none)."""
+        return (project or src.query_params.get("project") or src.headers.get("x-qubit-project") or "").strip()
+
+    def runs_dir(pid: str) -> Path:
+        return runs / pid  # one run history per project, beside (never inside) the legacy numbered runs
+
+    def ctx_for(src, project: str | None = None) -> ProjectContext:
+        """Runtime context for a Request / WebSocket: the legacy one when no project is named, else the (lazily created) project's.
+        An invalid / unknown project raises HTTPException(400 / 404) - the project is validated on every call, even when cached."""
+        pid = project_of(src, project)
+        if not pid:
+            return legacy
+        try:
+            _meta, proj_dir = pm.get(pid)
+        except ProjectError as e:
+            raise HTTPException(e.status, str(e))
+        with ctx_lock:
+            c = project_contexts.get(pid)
+            if c is None:
+                ps = RunStore(runs_dir(pid))
+                c = ProjectContext(proj_dir, ps, Runner(proj_dir, runs=ps), Session(proj_dir, ps))
+                atexit.register(c.session.kill)
+                project_contexts[pid] = c
+            return c
+
+    async def ws_ctx(ws: WebSocket) -> ProjectContext | None:
+        """Like ctx_for, but for a WebSocket before accept(): a bad project closes it with 1008 and returns None."""
+        try:
+            return ctx_for(ws)
+        except HTTPException:
+            await ws.close(code=1008)
+            return None
 
     def walk(d: Path, base: str = "") -> list:
         out = []
@@ -179,21 +233,24 @@ def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, fr
         return (frontend / "index.html").read_text("utf-8").replace("__TOKEN__", token)
 
     @app.get("/api/health")
-    def health():
-        return {"ok": True, "version": __version__, "python": sys.version.split()[0], "running": runner.busy,
-                "ws": hashlib.sha1(str(workspace).encode()).hexdigest()[:10]}  # workspace id (not the path): keys the editor's saved tabs
+    def health(request: Request):  # public; naming a project needs the token (it would reveal which projects exist)
+        if project_of(request) and not authed(request.headers.get("x-qubit-token", "")):
+            return JSONResponse({"error": "invalid token"}, 401)
+        ctx = ctx_for(request)
+        return {"ok": True, "version": __version__, "python": sys.version.split()[0], "running": ctx.runner.busy,
+                "ws": hashlib.sha1(str(ctx.workspace).encode()).hexdigest()[:10]}  # workspace id (not the path): keys the editor's saved tabs
 
     @app.get("/api/tree")
-    def tree():
-        return walk(workspace)
+    def tree(request: Request):
+        return walk(ctx_for(request).workspace)
 
     def stat_of(p):  # mtime in microseconds (exact in a JS double) + size + absolute path: external-change detection in the editor
         s = p.stat()
         return {"mtime": s.st_mtime_ns // 1000, "size": s.st_size, "abs": str(p)}
 
     @app.get("/api/file")
-    def read_file(path: str, stat: bool = False):  # stat=1: metadata only (cheap poll), 404 when the file is gone
-        p = P(path)
+    def read_file(request: Request, path: str, stat: bool = False):  # stat=1: metadata only (cheap poll), 404 when the file is gone
+        p = P_for(ctx_for(request).workspace, path)
         if not p.is_file():
             raise HTTPException(404, "not a file")
         if stat:
@@ -206,9 +263,10 @@ def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, fr
             raise HTTPException(415, "not a UTF-8 text file")
 
     @app.put("/api/file")
-    def write_file(b: FileBody):
-        p = P(b.path)
-        if p == workspace or p.is_dir():
+    def write_file(request: Request, b: FileBody):
+        ws_root = ctx_for(request).workspace
+        p = P_for(ws_root, b.path)
+        if p == ws_root or p.is_dir():
             raise HTTPException(400, "not a file path")
         with fs_errors("save"):
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -218,9 +276,10 @@ def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, fr
         return {"ok": True, **stat_of(p)}
 
     @app.post("/api/create")
-    def create(b: CreateBody):
-        p = P(b.path)
-        if p == workspace or p.exists():
+    def create(request: Request, b: CreateBody):
+        ws_root = ctx_for(request).workspace
+        p = P_for(ws_root, b.path)
+        if p == ws_root or p.exists():
             raise HTTPException(409, "already exists")
         with fs_errors("create"):
             if b.dir:
@@ -231,11 +290,12 @@ def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, fr
         return {"ok": True}
 
     @app.post("/api/rename")
-    def rename(b: RenameBody):
-        s, d = P(b.src), P(b.dst)
-        if s == workspace or not s.exists():
+    def rename(request: Request, b: RenameBody):
+        ws_root = ctx_for(request).workspace
+        s, d = P_for(ws_root, b.src), P_for(ws_root, b.dst)
+        if s == ws_root or not s.exists():
             raise HTTPException(404, "source not found")
-        if d == workspace or (d.exists() and not s.samefile(d)):  # samefile: case-only rename on Windows
+        if d == ws_root or (d.exists() and not s.samefile(d)):  # samefile: case-only rename on Windows
             raise HTTPException(409, "destination exists")
         if s in d.parents:
             raise HTTPException(400, "cannot move a folder into itself")
@@ -245,11 +305,12 @@ def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, fr
         return {"ok": True}
 
     @app.post("/api/copy")
-    def copy(b: RenameBody):
-        s, d = P(b.src), P(b.dst)
-        if s == workspace or not s.exists():
+    def copy(request: Request, b: RenameBody):
+        ws_root = ctx_for(request).workspace
+        s, d = P_for(ws_root, b.src), P_for(ws_root, b.dst)
+        if s == ws_root or not s.exists():
             raise HTTPException(404, "source not found")
-        if d == workspace or d.exists():
+        if d == ws_root or d.exists():
             raise HTTPException(409, "destination exists")
         if s == d or s in d.parents:
             raise HTTPException(400, "cannot copy a folder into itself")
@@ -259,8 +320,8 @@ def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, fr
         return {"ok": True}
 
     @app.post("/api/reveal")
-    def reveal_path(b: PathBody):
-        p = P(b.path)
+    def reveal_path(request: Request, b: PathBody):
+        p = P_for(ctx_for(request).workspace, b.path)
         if not p.exists():
             raise HTTPException(404, "not found")
         try:
@@ -292,21 +353,40 @@ def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, fr
         return PM(pm.rename, project_id, b.name)
 
     @app.delete("/api/projects/{project_id}")
-    def delete_project(project_id: str):
-        PM(pm.delete, project_id)
+    async def delete_project(project_id: str):
+        with ctx_lock:  # check + detach atomically: nothing new can attach to a context that is about to go away
+            c = project_contexts.get(project_id)
+            if c is not None and (c.runner.busy or c.session.busy):
+                raise HTTPException(409, "project has an active run")
+            project_contexts.pop(project_id, None)
+        try:
+            if c is not None:
+                c.runner.stop()
+                await c.session.stop()  # an idle session keeps the folder open (Windows would refuse to delete it)
+                for t in [t for t, owner in term_owner.items() if owner == project_id]:
+                    t.kill()
+            await asyncio.to_thread(PM, pm.delete, project_id)
+        except BaseException:
+            if c is not None:  # not deleted (last project, folder in use, ...): the project keeps its context
+                with ctx_lock:
+                    project_contexts.setdefault(project_id, c)
+            raise
+        shutil.rmtree(runs_dir(project_id), ignore_errors=True)  # its run history goes with it (the id is valid: pm.delete accepted it)
         return {"ok": True}
 
     @app.post("/api/lang/{kind}")  # lint | format | complete | hover | signature | definition; token/Host/Origin by the guard, 1 MB code cap, workspace path guard
-    def lang_api(kind: str, b: LangBody):
+    def lang_api(request: Request, kind: str, b: LangBody):
+        ctx = ctx_for(request)
         try:
-            return lang.run(kind, workspace, b.code, P(b.path) if b.path else None, b.line, b.col, b.resolve)
+            return lang.run(kind, ctx.workspace, b.code, P_for(ctx.workspace, b.path) if b.path else None, b.line, b.col, b.resolve)
         except lang.LangError as e:
             raise HTTPException(e.status, str(e))
 
     @app.delete("/api/file")
-    def delete(path: str):
-        p = P(path)
-        if p == workspace or not p.exists():
+    def delete(request: Request, path: str):
+        ws_root = ctx_for(request).workspace
+        p = P_for(ws_root, path)
+        if p == ws_root or not p.exists():
             raise HTTPException(404, "not found")
         with fs_errors("delete"):
             shutil.rmtree(p) if p.is_dir() else p.unlink()
@@ -337,28 +417,31 @@ def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, fr
         return v
 
     @app.get("/api/runs")
-    def list_runs():
-        return store.runs()
+    def list_runs(request: Request):
+        return ctx_for(request).store.runs()
 
     @app.delete("/api/run/{rid}")
-    def delete_run(rid: str):
-        if (runner.busy and runner.run_id == rid) or (session.alive and session.run_id == rid):
+    def delete_run(request: Request, rid: str):
+        ctx = ctx_for(request)
+        if (ctx.runner.busy and ctx.runner.run_id == rid) or (ctx.session.alive and ctx.session.run_id == rid):
             raise HTTPException(409, "run is still running")
-        R(store.delete, rid)
+        R(ctx.store.delete, rid)
         return {"ok": True}
 
     @app.delete("/api/runs")
-    def clear_runs():
-        keep = {runner.run_id if runner.busy else None, session.run_id if session.alive else None} - {None}
-        return {"ok": True, "deleted": store.clear(keep)}
+    def clear_runs(request: Request):
+        ctx = ctx_for(request)
+        keep = {ctx.runner.run_id if ctx.runner.busy else None, ctx.session.run_id if ctx.session.alive else None} - {None}
+        return {"ok": True, "deleted": ctx.store.clear(keep)}
 
     @app.get("/api/run/{rid}/items")
-    def run_items(rid: str):
+    def run_items(request: Request, rid: str):
+        store = ctx_for(request).store
         return {"meta": R(store.meta, rid) or {"id": rid}, "items": R(store.items, rid)}
 
     @app.get("/api/run/{rid}/item/{n}/data")
-    def item_data(rid: str, n: int):
-        p = R(store.file, rid, n)
+    def item_data(request: Request, rid: str, n: int):
+        p = R(ctx_for(request).store.file, rid, n)
         return FileResponse(p, media_type=results.MIME[p.suffix[1:]], headers={"Content-Security-Policy": "sandbox"})
 
     @app.get("/api/charts/catalog")
@@ -366,39 +449,42 @@ def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, fr
         return R(results.catalog)
 
     @app.get("/api/run/{rid}/item/{n}/columns")
-    def item_columns(rid: str, n: int):  # schema of a table or of an editable plot's source (chart dialog pickers)
-        return R(results.columns, R(store.chart_source, rid, n))
+    def item_columns(request: Request, rid: str, n: int):  # schema of a table or of an editable plot's source (chart dialog pickers)
+        return R(results.columns, R(ctx_for(request).store.chart_source, rid, n))
 
     @app.get("/api/run/{rid}/item/{n}/chart")
-    def item_chart(rid: str, n: int, req: str, sort: str = "", filter: str = "", q: str = ""):
-        return R(results.chart, R(store.chart_source, rid, n), Jd(req, "chart request"), J(sort, "sort"), J(filter, "filter"), q[:200])
+    def item_chart(request: Request, rid: str, n: int, req: str, sort: str = "", filter: str = "", q: str = ""):  # `req` is the chart request (query param)
+        return R(results.chart, R(ctx_for(request).store.chart_source, rid, n), Jd(req, "chart request"), J(sort, "sort"), J(filter, "filter"), q[:200])
 
     @app.post("/api/run/{rid}/item/{n}/summary")
-    def item_summary(rid: str, n: int, b: SummaryBody):
+    def item_summary(request: Request, rid: str, n: int, b: SummaryBody):
+        store = ctx_for(request).store
         if len(b.filter) > 40:
             raise HTTPException(400, "invalid filter")
         return R(results.summary, R(store.file, rid, n), {"group_by": b.group_by, "aggs": b.aggs}, b.filter, b.q[:200])
 
     @app.get("/api/run/{rid}/item/{n}/lod")
-    def item_lod(rid: str, n: int, trace: int, x0: float, x1: float, points: int = 4000):
+    def item_lod(request: Request, rid: str, n: int, trace: int, x0: float, x1: float, points: int = 4000):
+        store = ctx_for(request).store
         return R(lambda: results.lod(store.dir(rid), store.item(rid, n), trace, x0, x1, points))
 
     @app.get("/api/run/{rid}/item/{n}/rows")
-    def item_rows(rid: str, n: int, offset: int = 0, limit: int = 500, sort: str = "", filter: str = "", q: str = ""):
-        return R(results.rows, R(store.file, rid, n), offset, limit, J(sort, "sort"), J(filter, "filter"), q[:200])
+    def item_rows(request: Request, rid: str, n: int, offset: int = 0, limit: int = 500, sort: str = "", filter: str = "", q: str = ""):
+        return R(results.rows, R(ctx_for(request).store.file, rid, n), offset, limit, J(sort, "sort"), J(filter, "filter"), q[:200])
 
     @app.get("/api/run/{rid}/item/{n}/stats")
-    def item_stats(rid: str, n: int, col: str, filter: str = "", q: str = ""):
-        return R(results.stats, R(store.file, rid, n), col, J(filter, "filter"), q[:200])
+    def item_stats(request: Request, rid: str, n: int, col: str, filter: str = "", q: str = ""):
+        return R(results.stats, R(ctx_for(request).store.file, rid, n), col, J(filter, "filter"), q[:200])
 
     @app.get("/api/run/{rid}/item/{n}/csv")
-    def item_csv(rid: str, n: int, sort: str = "", filter: str = "", q: str = ""):
-        gen = results.csv_chunks(R(store.file, rid, n), J(sort, "sort"), J(filter, "filter"), q[:200])
+    def item_csv(request: Request, rid: str, n: int, sort: str = "", filter: str = "", q: str = ""):
+        gen = results.csv_chunks(R(ctx_for(request).store.file, rid, n), J(sort, "sort"), J(filter, "filter"), q[:200])
         first = R(next, gen)  # run the query once up front so bad input is a 400, not a broken stream
         return StreamingResponse(itertools.chain([first], gen), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="run{int(rid)}-item{n}.csv"'})
 
-    async def cell(m: dict):
+    async def cell(ctx: ProjectContext, m: dict):
         """Validate + start one session cell; returns an error text or None. One cell at a time, never during a fresh Run."""
+        runner, session = ctx.runner, ctx.session
         if runner.busy:
             return "A Run (fresh process) is in progress: wait for it or Stop it, then run the cell"
         if session.busy:
@@ -407,11 +493,11 @@ def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, fr
         if not isinstance(code, str) or len(code) > 1_000_000 or not isinstance(cid, str) or len(cid) > 64 or not isinstance(line0, int) or line0 < 0:
             return "invalid cell"
         try:
-            p = P(m.get("path", ""))
+            p = P_for(ctx.workspace, m.get("path", ""))
         except HTTPException as e:
             return e.detail
         try:
-            await session.run_cell(cid, code, p.relative_to(workspace).as_posix() or "<cell>", line0, str(p))
+            await session.run_cell(cid, code, p.relative_to(ctx.workspace).as_posix() or "<cell>", line0, str(p))
         except (RuntimeError, OSError) as e:
             return str(e)
 
@@ -420,6 +506,10 @@ def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, fr
         if not trusted(ws.headers) or not authed(ws.query_params.get("token", "")):
             await ws.close(code=1008)
             return
+        ctx = await ws_ctx(ws)  # ?project=<id>: validated BEFORE accept (bad / unknown id -> 1008)
+        if ctx is None:
+            return
+        runner, session = ctx.runner, ctx.session
         await ws.accept()
 
         async def send(m: dict):
@@ -444,7 +534,7 @@ def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, fr
                         await send({"type": "error", "message": "A run is already in progress"})
                         continue
                     try:
-                        p = P(m.get("path", ""))
+                        p = P_for(ctx.workspace, m.get("path", ""))
                     except HTTPException as e:
                         await send({"type": "error", "message": e.detail})
                         continue
@@ -455,7 +545,7 @@ def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, fr
                 elif kind == "stop":
                     runner.stop()
                 elif kind == "cell":  # Phase 7b session mode: {id, code, path, line0}
-                    err = await cell(m)
+                    err = await cell(ctx, m)
                     if err:
                         await send({"type": "error", "message": err, "cell": str(m.get("id", ""))[:64]})
                 elif kind == "interrupt":
@@ -478,7 +568,8 @@ def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, fr
             pass
         finally:  # browser closed or reloaded: never leave a run child running (the session survives for reattach)
             session.clients.discard(send)
-            runner.stop()
+            if task and not task.done():  # only the run THIS socket started: another tab of the same project keeps its own run
+                runner.stop()
             if task:
                 await asyncio.gather(task, return_exceptions=True)
 
@@ -487,15 +578,21 @@ def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, fr
         if not trusted(ws.headers) or not authed(ws.query_params.get("token", "")):
             await ws.close(code=1008)
             return
+        ctx = await ws_ctx(ws)
+        if ctx is None:
+            return
+        pid = project_of(ws)
         await ws.accept()
         q = ws.query_params
         try:
-            p = term.Pty(ROOT, int(q.get("cols") or 100), int(q.get("rows") or 30))
+            p = term.Pty(ctx.workspace if pid else ROOT, int(q.get("cols") or 100), int(q.get("rows") or 30))
         except (OSError, ValueError, ImportError) as e:
             await ws.send_json({"type": "error", "message": f"Cannot start the terminal: {e}"})
             await ws.close()
             return
         terms.add(p)
+        if pid:
+            term_owner[p] = pid
 
         async def pump():
             while (data := await p.read()) is not None:
@@ -517,6 +614,7 @@ def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, fr
         finally:  # tab closed / reload: kill the shell tree
             p.kill()
             terms.discard(p)
+            term_owner.pop(p, None)
             out.cancel()
             await asyncio.gather(out, return_exceptions=True)
 
@@ -577,7 +675,7 @@ def serve(port: int = 0, open_browser: bool = True, workspace: Path = WORKSPACE,
     app = create_app(workspace, token, port)
     kill_children_on_exit()
     if hasattr(signal, "SIGHUP"):  # terminal closed: kill the running child, then exit
-        signal.signal(signal.SIGHUP, lambda *_: (app.state.runner.stop(), os._exit(0)))
+        signal.signal(signal.SIGHUP, lambda *_: (app.state.stop_all(), os._exit(0)))
     url = f"http://127.0.0.1:{port}/?t={token}"
     print(f"Qubit {__version__} running at {url}\nPress Ctrl+C to stop.", flush=True)
 
@@ -600,8 +698,7 @@ def serve(port: int = 0, open_browser: bool = True, workspace: Path = WORKSPACE,
     finally:  # window closed / Ctrl+C: stop children, then let uvicorn run its lifespan shutdown (also kills terminals)
         uv_server.should_exit = True
         try:
-            app.state.runner.stop()
-            app.state.session.kill()
+            app.state.stop_all()  # the legacy runner / session and those of every project
         except Exception:
             pass
         thread.join(5)

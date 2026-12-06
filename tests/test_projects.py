@@ -475,3 +475,240 @@ def test_api_project_named_state_does_not_collide_with_state_route(client):
     assert client.post("/api/projects", headers=H, json={"name": "State"}).json()["id"] == "state"
     assert client.post("/api/projects/state", headers=H, json={"open": ["state"], "active": "state"}).json()["state"]["active"] == "state"
     assert client.patch("/api/projects/state", headers=H, json={"name": "S2"}).json()["name"] == "S2"
+
+
+# ---- per-project backend isolation (Step 1.3) ------------------------------------------------------------------------
+
+WSH = {"host": f"127.0.0.1:{PORT}"}
+
+
+def HP(pid):
+    return {**H, "X-Qubit-Project": pid}
+
+
+def _mk(client, *names):
+    for n in names:
+        assert client.post("/api/projects", headers=H, json={"name": n}).status_code == 201
+
+
+def _names(client, **kw):
+    return [n["name"] for n in client.get("/api/tree", **kw).json()]
+
+
+def test_project_files_are_isolated(client):
+    _mk(client, "p1", "p2")
+    assert client.put("/api/file", headers=HP("p1"), json={"path": "only_p1.py", "content": "x = 1\r\n"}).status_code == 200
+    assert (client.tmp / "projects" / "p1" / "only_p1.py").read_text("utf-8") == "x = 1\n"
+    assert client.get("/api/file", headers=HP("p1"), params={"path": "only_p1.py"}).json()["content"] == "x = 1\n"
+    assert client.get("/api/file", headers=HP("p2"), params={"path": "only_p1.py"}).status_code == 404
+    assert "only_p1.py" in _names(client, headers=HP("p1"))
+    assert "only_p1.py" not in _names(client, headers=HP("p2"))
+    assert "only_p1.py" not in _names(client, headers=H)  # default (legacy) workspace
+    assert not (client.tmp / "ws" / "only_p1.py").exists() and not (client.tmp / "projects" / "default" / "only_p1.py").exists()
+    assert "ok.py" in _names(client, headers=H) and "ok.py" not in _names(client, headers=HP("p1"))  # a new project is not the legacy ws
+    # the query parameter works like the header, and wins when both are present
+    assert "only_p1.py" in _names(client, headers=H, params={"project": "p1"})
+    assert "only_p1.py" in _names(client, headers=HP("p2"), params={"project": "p1"})
+    assert client.get("/api/tree", headers=HP("")).status_code == 200  # empty = no project = legacy
+
+
+def test_project_file_operations_stay_inside_the_project(client):
+    _mk(client, "p1", "p2")
+    h = HP("p1")
+    assert client.post("/api/create", headers=h, json={"path": "d/a.py"}).status_code == 200
+    assert client.post("/api/create", headers=h, json={"path": "d/a.py"}).status_code == 409
+    assert client.post("/api/copy", headers=h, json={"src": "d/a.py", "dst": "d/b.py"}).status_code == 200
+    assert client.post("/api/rename", headers=h, json={"src": "d/b.py", "dst": "c.py"}).status_code == 200
+    assert (client.tmp / "projects" / "p1" / "c.py").is_file()
+    assert client.post("/api/rename", headers=HP("p2"), json={"src": "c.py", "dst": "z.py"}).status_code == 404  # not p2's file
+    for bad in ("../x.py", "..\\x.py", "../p2/x.py", "C:/x.py"):
+        assert client.put("/api/file", headers=h, json={"path": bad, "content": "x"}).status_code == 400, bad
+        assert client.post("/api/copy", headers=h, json={"src": "c.py", "dst": bad}).status_code == 400, bad
+    assert not (client.tmp / "projects" / "x.py").exists() and not (client.tmp / "projects" / "p2" / "x.py").exists()
+    assert client.delete("/api/file", headers=HP("p2"), params={"path": "c.py"}).status_code == 404
+    assert client.delete("/api/file", headers=h, params={"path": "c.py"}).status_code == 200
+    assert client.delete("/api/file", headers=h, params={"path": ""}).status_code in (400, 404)  # the project root itself
+
+
+def test_project_contexts_are_separate_objects(client):
+    _mk(client, "p1", "p2")
+    for p in ("p1", "p2"):
+        client.get("/api/tree", headers=HP(p))
+    ctxs, app = client.app.state.project_contexts, client.app
+    assert set(ctxs) == {"p1", "p2"}
+    a, b = ctxs["p1"], ctxs["p2"]
+    assert a.workspace == (client.tmp / "projects" / "p1").resolve() and b.workspace == (client.tmp / "projects" / "p2").resolve()
+    assert a.runner is not b.runner and a.session is not b.session and a.store is not b.store
+    assert a.runner is not app.state.runner and a.session is not app.state.session
+    assert a.store.root == client.tmp / "runs" / "p1" and b.store.root == client.tmp / "runs" / "p2"
+    assert a.runner.workspace == a.workspace and a.session.workspace == a.workspace
+    client.get("/api/tree", headers=HP("p1"))
+    assert client.app.state.project_contexts["p1"] is a  # cached, not rebuilt
+
+
+def test_project_runs_are_isolated(client):
+    _mk(client, "p1", "p2")
+    assert client.get("/api/runs", headers=HP("p1")).json() == []
+    rid, _ = client.app.state.project_contexts["p1"].store.new("seeded.py")  # seeded straight into p1's store
+    assert [r["id"] for r in client.get("/api/runs", headers=HP("p1")).json()] == [rid]
+    assert client.get("/api/runs", headers=HP("p2")).json() == []
+    assert client.get("/api/runs", headers=H).json() == []  # legacy store untouched
+    assert client.get(f"/api/run/{rid}/items", headers=HP("p1")).status_code == 200
+    assert client.get(f"/api/run/{rid}/items", headers=HP("p2")).status_code == 404
+    assert client.get(f"/api/run/{rid}/items", headers=H).status_code == 404
+    assert client.delete(f"/api/run/{rid}", headers=HP("p2")).status_code in (400, 404)  # p2 cannot delete p1's run
+    assert len(client.get("/api/runs", headers=HP("p1")).json()) == 1
+    assert client.delete("/api/runs", headers=HP("p2")).json()["deleted"] == 0
+    assert client.delete("/api/runs", headers=HP("p1")).json()["deleted"] == 1
+    assert client.get("/api/runs", headers=HP("p1")).json() == []
+
+
+def test_ws_run_in_project_uses_its_workspace_and_store(client):
+    _mk(client, "p1", "p2")
+    client.put("/api/file", headers=HP("p1"), json={"path": "hello.py", "content": "import os\nprint('hi from', os.path.basename(os.getcwd()))\n"})
+    with client.websocket_connect(f"/ws?token={TOKEN}&project=p1", headers=WSH) as w:
+        assert w.receive_json()["type"] == "session"
+        w.send_json({"type": "run", "path": "hello.py"})
+        msgs = []
+        while not msgs or msgs[-1]["type"] != "exit":
+            msgs.append(w.receive_json())
+    assert msgs[-1]["code"] == 0 and "hi from p1" in "".join(m.get("data", "") for m in msgs)
+    runs = client.get("/api/runs", headers=HP("p1")).json()
+    assert [r["path"] for r in runs] == ["hello.py"]
+    assert client.get("/api/runs", headers=HP("p2")).json() == [] and client.get("/api/runs", headers=H).json() == []
+    assert (client.tmp / "runs" / "p1" / runs[0]["id"]).is_dir() and not (client.tmp / "runs" / runs[0]["id"]).exists()
+    with client.websocket_connect(f"/ws?token={TOKEN}&project=p2", headers=WSH) as w:  # the legacy ws file is not p2's
+        w.receive_json()
+        w.send_json({"type": "run", "path": "hello.py"})
+        assert "Not a Python file" in w.receive_json()["message"]
+
+
+def test_ws_rejects_bad_project_before_accept(client):
+    _mk(client, "p1")
+    for path in ("/ws", "/ws/term"):
+        for bad in ("ghost", "UPPER", "../x", "a%20b"):
+            with pytest.raises(Exception) as e:
+                with client.websocket_connect(f"{path}?token={TOKEN}&project={bad}", headers=WSH) as w:
+                    w.receive_json()
+            assert getattr(e.value, "code", 1008) == 1008, (path, bad)
+    assert client.app.state.project_contexts == {}  # nothing was created for a rejected project
+    with client.websocket_connect(f"/ws?token={TOKEN}", headers=WSH) as w:  # no project: legacy, as before
+        assert w.receive_json()["type"] == "session"
+
+
+def test_terminal_starts_in_the_project_folder(client, monkeypatch):
+    import qubit.term as term_mod
+    from qubit import ROOT
+    _mk(client, "p1")
+    seen = []
+
+    class FakePty:
+        def __init__(self, cwd, cols=100, rows=30, argv=None):
+            seen.append(cwd)
+            raise OSError("no terminal in tests")
+
+    monkeypatch.setattr(term_mod, "Pty", FakePty)
+    for q, want in (("&project=p1", (client.tmp / "projects" / "p1").resolve()), ("", ROOT)):
+        with client.websocket_connect(f"/ws/term?token={TOKEN}{q}", headers=WSH) as w:
+            assert w.receive_json()["type"] == "error"
+        assert seen[-1] == want
+
+
+def test_health_scoped_to_project(client):
+    _mk(client, "p1")
+    pub = client.get("/api/health")
+    assert pub.status_code == 200 and pub.json()["ok"] is True  # still public without a project
+    assert client.get("/api/health", params={"project": "p1"}).status_code == 401  # naming a project needs the token
+    h1 = client.get("/api/health", headers=HP("p1")).json()
+    assert h1["ok"] is True and h1["running"] is False and h1["ws"] != pub.json()["ws"]
+    assert client.get("/api/health", headers={**H}, params={"project": "p1"}).json()["ws"] == h1["ws"]
+    assert client.get("/api/health", headers=HP("ghost")).status_code == 404
+    assert client.get("/api/health", headers=HP("BAD ID")).status_code == 400
+    ctx = client.app.state.project_contexts["p1"]
+    ctx.runner.proc = object()  # busy
+    try:
+        assert client.get("/api/health", headers=HP("p1")).json()["running"] is True
+        assert client.get("/api/health").json()["running"] is False  # the legacy runner is a different one
+    finally:
+        ctx.runner.proc = None
+
+
+def test_unknown_or_invalid_project_header_is_rejected_everywhere(client):
+    calls = [("get", "/api/tree", None), ("get", "/api/runs", None), ("get", "/api/file?path=ok.py", None), ("delete", "/api/runs", None),
+             ("put", "/api/file", {"path": "a.py", "content": ""}), ("post", "/api/create", {"path": "a.py"}),
+             ("get", "/api/run/1/items", None), ("post", "/api/lang/lint", {"code": "x=1"})]
+    for method, url, body in calls:
+        kw = {"json": body} if body is not None else {}
+        assert getattr(client, method)(url, headers=HP("ghost"), **kw).status_code == 404, url
+        for bad in ("UPPER", "../x", "a%b", "x" * 49):
+            assert getattr(client, method)(url, headers=HP(bad), **kw).status_code == 400, (url, bad)
+        assert getattr(client, method)(url, headers={"X-Qubit-Project": "p1"}, **kw).status_code == 401, url  # token still required
+    assert not (client.tmp / "projects" / "ghost").exists() and not (client.tmp / "runs" / "ghost").exists()
+
+
+def test_delete_project_cleans_its_context_and_runs(client):
+    _mk(client, "p1", "p2")
+    client.get("/api/runs", headers=HP("p1"))
+    client.get("/api/runs", headers=HP("p2"))
+    client.app.state.project_contexts["p1"].store.new("a.py")
+    assert set(client.app.state.project_contexts) == {"p1", "p2"} and (client.tmp / "runs" / "p1" / "1").is_dir()
+    assert client.delete("/api/projects/p1", headers=H).json() == {"ok": True}
+    assert set(client.app.state.project_contexts) == {"p2"}
+    assert not (client.tmp / "projects" / "p1").exists() and not (client.tmp / "runs" / "p1").exists()
+    assert client.get("/api/tree", headers=HP("p1")).status_code == 404  # the id is gone for good
+    assert client.get("/api/runs", headers=HP("p1")).status_code == 404
+    assert client.get("/api/tree", headers=HP("p2")).status_code == 200 and (client.tmp / "runs" / "p2").is_dir()  # others untouched
+    assert client.delete("/api/projects/p1", headers=H).status_code == 404
+    _mk(client, "p1")  # the same id can be created again, with a fresh context and an empty history
+    assert client.get("/api/runs", headers=HP("p1")).json() == []
+
+
+def test_delete_project_that_was_never_used_has_no_context(client):
+    _mk(client, "idle")
+    assert "idle" not in client.app.state.project_contexts
+    assert client.delete("/api/projects/idle", headers=H).json() == {"ok": True}
+    assert not (client.tmp / "projects" / "idle").exists()
+
+
+def test_delete_project_with_active_run_is_refused(client):
+    from types import SimpleNamespace
+    _mk(client, "p1")
+    client.get("/api/tree", headers=HP("p1"))
+    ctx = client.app.state.project_contexts["p1"]
+    ctx.runner.proc = SimpleNamespace(poll=lambda: 0)  # a Run in progress
+    try:
+        r = client.delete("/api/projects/p1", headers=H)
+        assert r.status_code == 409 and "active run" in r.json()["detail"]
+        assert client.app.state.project_contexts["p1"] is ctx and (client.tmp / "projects" / "p1").is_dir()
+    finally:
+        ctx.runner.proc = None
+    ctx.session.p, ctx.session.cell = SimpleNamespace(poll=lambda: None), "c1"  # a session cell in progress
+    try:
+        assert client.delete("/api/projects/p1", headers=H).status_code == 409
+        assert (client.tmp / "projects" / "p1").is_dir()
+    finally:
+        ctx.session.p = ctx.session.cell = None
+    assert client.delete("/api/projects/p1", headers=H).json() == {"ok": True}
+
+
+def test_failed_delete_keeps_the_context(client):
+    client.get("/api/tree", headers=HP("default"))
+    ctx = client.app.state.project_contexts["default"]
+    r = client.delete("/api/projects/default", headers=H)  # the last project cannot be deleted
+    assert r.status_code == 400 and "last project" in r.json()["detail"]
+    assert client.app.state.project_contexts["default"] is ctx
+    assert client.get("/api/tree", headers=HP("default")).status_code == 200
+
+
+def test_stop_all_stops_every_project_runner_and_session(client):
+    _mk(client, "p1", "p2")
+    for p in ("p1", "p2"):
+        client.get("/api/tree", headers=HP(p))
+    stopped = []
+    app = client.app
+    for pid, c in [("legacy", None), *app.state.project_contexts.items()]:
+        r, s = (app.state.runner, app.state.session) if c is None else (c.runner, c.session)
+        r.stop = (lambda pid=pid: stopped.append(("runner", pid)))
+        s.kill = (lambda pid=pid: stopped.append(("session", pid)))
+    app.state.stop_all()
+    assert sorted(stopped) == sorted([(k, p) for p in ("legacy", "p1", "p2") for k in ("runner", "session")])
