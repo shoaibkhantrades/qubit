@@ -335,6 +335,38 @@ dialog.pj input.pj-q:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0
 .pj-tag{flex:none;padding:0 6px;border:1px solid var(--accent);border-radius:var(--r1);font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:var(--accent)}
 .pj-meta{font:11px var(--mono);color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pj-none{grid-column:1/-1;padding:16px;text-align:center;color:var(--dim)}
 
+/* ---- Step 1.4f: Project Launcher + header chip. The project tab strip is gone: the app starts on a full-window project screen; the header only shows the current project. Tokens only. ---- */
+#pb-wrap,#pb-add,.pb-all{display:none!important} /* legacy tab-strip controls (kept in the DOM for projects.js internals) */
+.pb-cur{display:inline-flex;align-items:center;gap:8px;flex:0 1 auto;min-width:0;max-width:320px;height:28px;margin:0 4px;padding:0 10px 0 11px;border-radius:999px;color:var(--text);font-size:12px;font-weight:500;background:color-mix(in srgb,var(--text) 8%,transparent);transition:background .15s,box-shadow .15s}
+.pb-cur:hover,.pb-cur[aria-expanded=true]{background:color-mix(in srgb,var(--text) 14%,transparent)}
+.pb-cur:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.pb-cur .cdot{background:var(--pc,var(--text))}.pb-cur .nm{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pb-cur svg{flex:none;width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;color:var(--dim)}
+#launcher{position:absolute;top:var(--top-h);left:0;right:0;bottom:var(--status-h);z-index:25;overflow:auto;background:var(--bg);animation:popin .14s ease-out}
+.lc-wrap{width:min(980px,100%);margin:0 auto;padding:44px 32px 40px}
+.lc-head{display:flex;align-items:baseline;flex-wrap:wrap;gap:6px 12px}.lc-head h1{margin:0;font:700 24px var(--head);letter-spacing:-.01em}
+.lc-count{font:11px var(--mono);color:var(--dim)}.lc-sub{flex:1 1 100%;margin:2px 0 0;color:var(--dim);font-size:13px}
+.lc-bar{display:flex;gap:8px;margin:22px 0 14px}
+.lc-q{flex:1;min-width:0;height:34px;padding:0 12px;font:13px var(--ui);color:var(--text);background:var(--ink);border:1px solid var(--line2);border-radius:var(--r3)}
+.lc-q:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.lc-bar .btn{height:34px;padding:0 14px;border-radius:var(--r3)}
+.lc-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px;margin-top:14px;align-content:start;align-items:start}
+.lc{display:grid;gap:8px;min-width:0;padding:14px 14px 8px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r4);transition:border-color .15s,background .15s}
+.lc:hover,.lc:focus-within{border-color:var(--line2);background:color-mix(in srgb,var(--panel) 90%,var(--text))}
+.lc.cur{border-color:color-mix(in srgb,var(--accent) 55%,var(--line))}
+.lc-main{display:grid;gap:5px;width:100%;min-width:0;text-align:left;border-radius:var(--r2)}.lc-main:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.lc-top{display:flex;align-items:center;gap:9px;min-width:0}.lc-top .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:500 14px var(--ui)}
+.lc .cdot{width:10px;height:10px;background:var(--pc,var(--text))}
+.lc-tag{flex:none;padding:0 7px;border-radius:999px;font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:var(--accent);background:color-mix(in srgb,var(--accent) 13%,transparent)}
+.lc-meta{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:11px var(--mono);color:var(--dim)}
+.lc-acts{display:flex;gap:2px;margin:0 -6px;opacity:0;transition:opacity .15s}.lc:hover .lc-acts,.lc:focus-within .lc-acts{opacity:1}
+.lc-b{height:24px;padding:0 8px;border-radius:var(--r2);font-size:11px;color:var(--dim);transition:background .12s,color .12s}
+.lc-b:hover:not(:disabled){background:color-mix(in srgb,var(--text) 9%,transparent);color:var(--text)}.lc-b.bad:hover:not(:disabled){background:color-mix(in srgb,var(--loss) 14%,transparent);color:var(--loss)}
+.lc-b:disabled{opacity:.4;cursor:default}.lc-b[aria-pressed=true]{color:var(--accent)}.lc-b:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.lc-sw{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:2px 0 6px}
+.lc-rin{width:100%;height:30px;padding:0 8px;font:500 14px var(--ui);color:var(--text);background:var(--ink);border:1px solid var(--accent);border-radius:var(--r2);outline:0}
+.lc-ask{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:2px 0 6px}
+.lc-none{grid-column:1/-1;padding:40px 16px;text-align:center;color:var(--dim)}
 /* chart dialog (chartdlg.js): native modal <dialog>, tokens only */
 .cdlg{width:min(980px,94vw);height:min(680px,90vh);border:1px solid var(--line2);border-radius:var(--r2);background:var(--raised);font:12px var(--ui)}.cdlg[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto}.cdlg::backdrop{background:var(--scrim)}
 .cd-h{display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--line)}.cd-h b{flex:1;font:700 16px var(--head)}.cd-x{margin:0;padding:10px 14px;border-top:1px solid var(--line)}

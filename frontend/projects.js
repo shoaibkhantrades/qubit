@@ -147,6 +147,7 @@ function paint() { // classes only (no rebuild): keeps focus and an open rename 
     t.toggleAttribute('data-run', running.has(t.dataset.id));
     tint(t, projOf(t.dataset.id));
   }
+  syncChip();
 }
 function render(focusId) {
   strip.replaceChildren(...open.map(tabEl));
@@ -832,6 +833,109 @@ function shortcuts(e) { // capture phase: Monaco must not swallow these. Ctrl+Sh
   else if (e.ctrlKey && !e.metaKey && e.key === 'Tab' && open.length > 1) { e.preventDefault(); e.stopPropagation(); cycStep(e.shiftKey ? -1 : 1); }
 }
 
+// ---- Step 1.4f: Project Launcher. Replaces the project tab strip: the app starts on a full-window project screen (open / create / import / rename / colour / duplicate / delete); choosing a project enters its workspace. One project is shown at a time;
+// the header only carries a chip with the current project (click = back to the launcher). The tab internals above stay (parked editor state, run polling, pinned/closed bookkeeping) but their strip is hidden by CSS. Names only via textContent (mk). ----
+let chipEl = null, lcEl = null, lcGrid = null, lcQ = null, lcCount = null, lcOpen = false, lcEntered = false, lcWant = false, lcQuery = '';
+function syncChip() {
+  if (!chipEl) return;
+  const p = projOf(state.active), dot = chipEl.querySelector('.cdot'), c = colorOf(p);
+  chipEl.querySelector('.nm').textContent = lcOpen ? 'Projects' : p?.name || state.active || 'Projects';
+  if (c && !lcOpen) dot.style.setProperty('--pc', c); else dot.style.removeProperty('--pc');
+  chipEl.setAttribute('aria-expanded', String(lcOpen));
+}
+function showLauncher() {
+  if (!lcEl || lcOpen) return;
+  lcOpen = true; lcEl.hidden = false; hoverHide(); menuClose(); showErr(null);
+  const m = document.getElementById('main'); if (m) m.inert = true; // nothing behind the launcher can take keystrokes
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  lcQuery = ''; lcQ.value = ''; lcDraw(); syncChip(); lcQ.focus();
+  reloadList().then(() => { if (lcOpen) lcDraw(); }).catch(() => {}); // fresh counts / dates
+}
+function hideLauncher() {
+  if (!lcOpen) return;
+  lcOpen = false; lcEntered = true; lcEl.hidden = true; syncChip();
+  const m = document.getElementById('main'); if (m) m.inert = false;
+  window.dispatchEvent(new CustomEvent('qubit:launcher', { detail: { open: false } }));
+}
+function lcEnter(id) { activate(id); hideLauncher(); }
+async function lcNew() { lcWant = true; try { await newProject(); } finally { lcWant = false; } } // newProject() activates the new project; the qubit:project handler then closes the launcher
+async function lcDup(id) { lcWant = true; try { await duplicate(id); } finally { lcWant = false; } }
+function lcRename(p, card, main) {
+  const inp = mk('input', 'lc-rin'), old = p.name;
+  inp.value = old; inp.setAttribute('aria-label', 'Project name'); main.replaceWith(inp); inp.focus(); inp.select();
+  inlineInput(inp, async (name) => {
+    if (name === old) return;
+    const j = await call('rename', p.id, { name }), m = j?.project ?? j;
+    p.name = typeof m?.name === 'string' && m.name ? m.name : name;
+  }, () => { lcDraw(); syncChip(); });
+}
+function lcColor(p, card) {
+  const had = card.querySelector('.lc-sw'); had?.remove(); if (had) return;
+  const row = mk('div', 'lc-sw'), cur = typeof p.color === 'string' ? p.color.trim().toLowerCase() : '';
+  row.setAttribute('role', 'group'); row.setAttribute('aria-label', 'Label colour');
+  const none = mk('button', 'lc-b', 'Default'); none.type = 'button'; none.setAttribute('aria-pressed', String(!COLORS.includes(cur))); none.onclick = async () => { await setColorLabel(p.id, null); lcDraw(); };
+  row.append(none);
+  for (const c of COLORS) {
+    const sw = mk('button', 'sw'); sw.type = 'button'; sw.setAttribute('aria-label', cap(c)); sw.title = cap(c); sw.setAttribute('aria-checked', String(cur === c));
+    sw.style.setProperty('--pc', `var(--pc-${c})`); sw.onclick = async () => { await setColorLabel(p.id, c); lcDraw(); }; row.append(sw);
+  }
+  card.append(row);
+}
+function lcDel(p, card) {
+  const ask = mk('div', 'lc-ask'), yes = mk('button', 'pb-yes', 'Delete'), no = mk('button', 'pb-no', 'Cancel'), err = mk('div', 'pb-rowerr');
+  yes.type = no.type = 'button'; err.hidden = true;
+  ask.append(mk('span', 'pb-q', `Delete “${p.name}” and all its files?`), yes, no, err);
+  card.replaceChildren(ask); yes.focus();
+  no.onclick = () => lcDraw();
+  yes.onclick = async () => {
+    yes.disabled = no.disabled = true;
+    try { await deleteProject(p.id); lcDraw(); } catch (e) { err.textContent = e.message || 'Delete failed'; err.hidden = false; yes.disabled = no.disabled = false; }
+  };
+}
+function lcCard(p) {
+  const card = mk('div', 'lc'), main = mk('button', 'lc-main'), top = mk('span', 'lc-top'), acts = mk('div', 'lc-acts'), dot = mk('i', 'cdot'), col = colorOf(p);
+  if (col) dot.style.setProperty('--pc', col);
+  main.type = 'button'; main.title = p.name; card.dataset.id = p.id;
+  if (p.id === state.active) card.classList.add('cur');
+  top.append(dot, mk('span', 'nm', p.name));
+  if (p.id === state.active) top.append(mk('span', 'lc-tag', lcEntered ? 'Current' : 'Last opened'));
+  main.append(top, mk('span', 'lc-meta', metaLine(p) || p.id));
+  main.onclick = () => lcEnter(p.id);
+  const acts2 = [['Rename', () => lcRename(p, card, main)], ['Color', () => lcColor(p, card)], ['Duplicate', () => lcDup(p.id)], ['Delete', () => lcDel(p, card), state.list.length < 2]];
+  for (const [label, fn, off] of acts2) {
+    const b = mk('button', 'lc-b' + (label === 'Delete' ? ' bad' : ''), label); b.type = 'button'; b.disabled = !!off;
+    if (off) b.title = 'The last project cannot be deleted';
+    b.onclick = fn; acts.append(b);
+  }
+  card.append(main, acts); return card;
+}
+function lcDraw() {
+  const t = lcQuery.trim().toLowerCase();
+  const hit = state.list.filter((p) => p && (!t || String(p.name).toLowerCase().includes(t) || String(p.id).toLowerCase().includes(t)));
+  const list = [...hit.filter((p) => p.id === state.active), ...hit.filter((p) => p.id !== state.active)]; // the current / last opened project first
+  lcGrid.replaceChildren(...list.map(lcCard));
+  if (!list.length) lcGrid.append(mk('div', 'lc-none', state.list.length ? 'No project matches your search' : 'No projects yet. Create one to get started.'));
+  lcCount.textContent = state.list.length ? `${list.length} of ${state.list.length} project${state.list.length === 1 ? '' : 's'}` : '';
+}
+function lcBuild() {
+  const el = lcEl = mk('section', ''), wrap = mk('div', 'lc-wrap'), head = mk('div', 'lc-head'), bar = mk('div', 'lc-bar');
+  el.id = 'launcher'; el.hidden = true; el.setAttribute('role', 'region'); el.setAttribute('aria-label', 'Projects');
+  const h1 = mk('h1', '', 'Projects'); lcCount = mk('span', 'lc-count');
+  head.append(h1, lcCount, mk('p', 'lc-sub', 'Choose a project to open its workspace. One project is open at a time.'));
+  lcQ = mk('input', 'lc-q'); lcQ.type = 'search'; lcQ.placeholder = 'Search projects…'; lcQ.spellcheck = false; lcQ.autocomplete = 'off'; lcQ.setAttribute('aria-label', 'Search projects');
+  const imp = mk('button', 'btn', 'Import Folder'), add = mk('button', 'btn primary', 'New Project'), h = importBlock(() => el);
+  imp.type = add.type = 'button'; h.done = () => {};
+  imp.onclick = () => { lcWant = true; Promise.resolve(importFolder(h)).finally(() => { lcWant = false; }); };
+  add.onclick = lcNew;
+  bar.append(lcQ, imp, add);
+  lcGrid = mk('div', 'lc-grid');
+  wrap.append(head, bar, h.el, lcGrid); el.append(wrap); app.append(el);
+  lcQ.oninput = () => { lcQuery = lcQ.value; lcDraw(); };
+  lcQ.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) { const f = lcGrid.querySelector('.lc-main'); if (f) { e.preventDefault(); f.click(); } } };
+  el.addEventListener('keydown', (e) => { if (e.key === 'Escape' && lcEntered && !importing && !e.target.closest?.('.lc-rin')) { e.preventDefault(); e.stopPropagation(); hideLauncher(); chipEl?.focus(); } });
+  chipEl.addEventListener('click', () => { if (lcOpen && lcEntered) hideLauncher(); else showLauncher(); });
+}
+
 export async function initProjectBar() { // call once, after loadProjects(). Never throws.
   try {
     initWindowControls(); // independent of projects: also runs on a legacy server
@@ -840,7 +944,7 @@ export async function initProjectBar() { // call once, after loadProjects(). Nev
     strip = document.getElementById('pb-tabs'); wrapEl = document.getElementById('pb-wrap'); navL = document.getElementById('pb-l'); navR = document.getElementById('pb-r');
     menu = document.getElementById('pb-menu'); menuBtn = document.getElementById('pb-all'); errBox = document.getElementById('pb-err');
     const add = document.getElementById('pb-add');
-    if (!state.list.length) { for (const e of [wrapEl, add, menuBtn]) if (e) e.hidden = true; return; } // legacy server without projects: title row without tabs
+    if (!state.list.length) { for (const e of [wrapEl, add, menuBtn, document.getElementById('pb-cur')]) if (e) e.hidden = true; return; } // legacy server without projects: title row without tabs
     inited = true;
     const box = document.getElementById('wl-box'); // welcome screen buttons (Step 1.4d-2)
     if (box) { // welcome screen: only "Open Project" (the import button lives inside that modal)
@@ -896,6 +1000,7 @@ export async function initProjectBar() { // call once, after loadProjects(). Nev
       if (!id) return;
       if (!open.includes(id)) open.push(id);
       mru = [id, ...mru.filter((x) => x !== id)];
+      if (lcOpen && lcWant) hideLauncher(); // a project was created / imported / duplicated from the launcher: enter it
       if (sameTabs()) paint(); else render();
       reveal(id); persist();
     });
@@ -920,6 +1025,7 @@ export async function initProjectBar() { // call once, after loadProjects(). Nev
     setInterval(pollRuns, POLL_MS);
 
     render(); reveal(state.active); pollRuns();
+    chipEl = document.getElementById('pb-cur'); lcBuild(); showLauncher(); // Step 1.4f: every start begins on the project launcher
     if (JSON.stringify([saved?.open, saved?.active ?? null, saved?.pinned, saved?.closed_stack]) !== JSON.stringify([open, state.active || null, open.filter((id) => pinned.has(id)), closed])) persist(); // normalise what the server remembers
   } catch (e) { console.warn('Qubit: project bar failed to start:', e); }
 }
