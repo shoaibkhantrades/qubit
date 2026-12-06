@@ -56,6 +56,15 @@ class ProjectCreateBody(BaseModel):  # also used by PATCH /api/projects/{id} (re
     name: str
 
 
+class ProjectNewBody(BaseModel):  # POST /api/projects: required key, null = pick "New Project", "New Project 2", ...
+    name: str | None
+
+
+class ProjectImportBody(BaseModel):
+    path: str
+    name: str | None = None
+
+
 class ProjectStateBody(BaseModel):  # which projects are open as tabs + which one is active (persisted in desktop_state.json)
     open: list[str] = []
     active: str | None = None
@@ -341,8 +350,12 @@ def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, fr
         return {"projects": PM(pm.list), "state": PM(pm.get_state)}
 
     @app.post("/api/projects", status_code=201)
-    def create_project(b: ProjectCreateBody):
+    def create_project(b: ProjectNewBody):
         return PM(pm.create, b.name)
+
+    @app.post("/api/projects/import", status_code=201)
+    def import_project(b: ProjectImportBody):
+        return PM(pm.import_folder, b.path, b.name)
 
     @app.post("/api/projects/state")
     def save_project_state(b: ProjectStateBody):
@@ -672,6 +685,22 @@ class WindowApi:
             self._window.maximize()
             self._max = True
         return self._max
+
+    def pick_folder(self) -> str | None:
+        """Native folder chooser; returns the chosen path or None when cancelled / unavailable."""
+        if self._window is None:
+            return None
+        import webview
+        kind = getattr(getattr(webview, "FileDialog", None), "FOLDER", None)  # pywebview >= 5.3 enum; older: webview.FOLDER_DIALOG
+        if kind is None:
+            kind = webview.FOLDER_DIALOG
+        try:
+            res = self._window.create_file_dialog(kind)
+        except Exception:
+            return None
+        if not res:
+            return None
+        return str(res if isinstance(res, str) else res[0])
 
     def close(self) -> None:
         """destroy() ends webview.start(); serve() then runs the normal shutdown (stop children, uvicorn lifespan)."""

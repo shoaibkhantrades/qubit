@@ -6,13 +6,25 @@ strict pattern and then guarded against symlinks / junctions / path escapes, lik
 """
 from __future__ import annotations  # the `list` method below would otherwise shadow the builtin in later annotations
 
-import json, os, re, secrets, shutil, stat, threading, unicodedata
+import fnmatch, json, os, re, secrets, shutil, stat, threading, unicodedata
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 META = ".qubit_project.json"
 STARTER = "import qb\n"
+NEW_STARTER = (  # seeded into a project created without a name ("New Project")
+    "# Welcome to Qubit! This is main.py: press Run to execute it.\n"
+    "# Add more .py files next to it from the file tree.\n"
+    "# `qb` is available in every Qubit project.\n"
+    "import qb\n"
+    "\n"
+    'print("Hello from Qubit!")\n'
+)
+DEFAULT_NAME = "New Project"
+IMPORT_IGNORE = (".git", ".venv", "venv", "__pycache__", "node_modules", ".qubit", "*.pyc", "*.parquet", "*.npy")
+IMPORT_MAX_FILES = 50_000
+IMPORT_DEFAULT_MB = 500
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 MAX_ID, MAX_NAME, MAX_OPEN = 48, 80, 1000
 _RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}  # Windows device names
@@ -256,10 +268,27 @@ class ProjectManager:
             with _fs("read the project"):
                 return self._read_meta(d, pid), d
 
-    def create(self, name: str) -> dict:
-        name = _clean_name(name)
+    def _unique_name(self, base: str) -> str:
+        """``base``, or ``base 2`` / ``base 3`` ... when a project already has that display name (case-insensitive)."""
+        base = base.strip()[:MAX_NAME].strip() or DEFAULT_NAME
+        used = {m["name"].lower() for m in self.list()}
+        name, n = base, 2
+        while name.lower() in used:
+            suffix = f" {n}"
+            name, n = base[:MAX_NAME - len(suffix)].rstrip() + suffix, n + 1
+        return name
+
+    def _claim_id(self, name: str) -> str:
+        return slugify(name, set(os.listdir(self.root)))
+
+    def create(self, name: str | None = None) -> dict:
+        """New project with a single ``main.py``. ``name=None`` picks "New Project" / "New Project 2" / ... and seeds the qb starter."""
+        auto = name is None
+        name = None if auto else _clean_name(name)
         with self._lock, _fs("create the project"):
             self.root.mkdir(parents=True, exist_ok=True)
+            if auto:
+                name = self._unique_name(DEFAULT_NAME)
             latest = max((m["created_at"] for m in self.list()), default="")  # before mkdir: the new folder must not be listed yet
             taken = set(os.listdir(self.root))
             while True:
@@ -271,13 +300,101 @@ class ProjectManager:
                 except FileExistsError:
                     taken.add(pid)
             try:
-                (d / "main.py").write_bytes(STARTER.encode("utf-8"))
+                (d / "main.py").write_bytes((NEW_STARTER if auto else STARTER).encode("utf-8"))
                 meta = self._new_meta(pid, name, latest)
                 self._write_meta(d, meta)
             except BaseException:
                 shutil.rmtree(d, ignore_errors=True)
                 raise
             return meta
+
+    # ---- import ----------------------------------------------------------------------------------------------------
+    @staticmethod
+    def _import_limit_bytes() -> int:
+        try:
+            mb = float(os.environ.get("QUBIT_IMPORT_MAX_MB", IMPORT_DEFAULT_MB))
+            if not mb > 0:
+                raise ValueError
+        except ValueError:
+            mb = IMPORT_DEFAULT_MB
+        return int(mb * 1024 * 1024)
+
+    @staticmethod
+    def _import_skip(parent: Path, top: Path, name: str) -> bool:
+        """True for what an import leaves out: ignored names, the source's own project metadata, symlinks and junctions."""
+        if any(fnmatch.fnmatchcase(name, pat) for pat in IMPORT_IGNORE):
+            return True
+        if parent == top and name == META:
+            return True
+        return _is_link(parent / name)
+
+    def _import_check(self, src) -> Path:
+        if not isinstance(src, str) or not src.strip():
+            raise ProjectError(400, "folder path is empty")
+        from . import ROOT
+        try:
+            p = Path(src.strip()).expanduser()
+            if not p.is_absolute():
+                raise ProjectError(400, "folder path must be absolute")
+            if not p.exists():
+                raise ProjectError(400, f"folder does not exist: {p}")
+            if not p.is_dir():
+                raise ProjectError(400, f"not a folder: {p}")
+            p = p.resolve()
+        except (OSError, ValueError) as e:
+            raise ProjectError(400, f"Cannot read the folder: {getattr(e, 'strerror', None) or e}") from e
+        root, app_root = self.root, Path(ROOT).resolve()
+        if p == root or root in p.parents:
+            raise ProjectError(400, "this folder is already inside the Qubit projects folder")
+        if p == app_root or p in app_root.parents or p in root.parents:
+            raise ProjectError(400, "this folder contains Qubit itself and cannot be imported")
+        return p
+
+    def _import_measure(self, src: Path) -> None:
+        """Walk what would be copied and reject over-large folders before a single byte is written."""
+        limit, files, total = self._import_limit_bytes(), 0, 0
+
+        def fail(e):
+            raise e
+
+        for cur, dirs, names in os.walk(src, onerror=fail):
+            here = Path(cur)
+            dirs[:] = [d for d in dirs if not self._import_skip(here, src, d)]
+            for n in names:
+                if self._import_skip(here, src, n):
+                    continue
+                files += 1
+                total += (here / n).lstat().st_size
+                if files > IMPORT_MAX_FILES:
+                    raise ProjectError(400, f"folder has more than {IMPORT_MAX_FILES:,} files; import a smaller folder")
+                if total > limit:
+                    raise ProjectError(400, f"folder is larger than the import limit of {limit / 1048576:g} MB "
+                                            "(ignored folders such as .git, .venv and node_modules are not counted)")
+
+    def import_folder(self, src_path: str, name: str | None = None) -> dict:
+        """Copy any folder into a new project (the source is only read). Skips caches / VCS / env folders and big data files."""
+        src = self._import_check(src_path)
+        name = None if name is None else _clean_name(name)
+        with self._lock, _fs("import the folder"):
+            self.root.mkdir(parents=True, exist_ok=True)
+            self._import_measure(src)
+            name = name if name is not None else self._unique_name(src.name or "Imported Project")
+            latest = max((m["created_at"] for m in self.list()), default="")
+            pid = self._claim_id(name)
+            tmp, dest = self.root / f".import-{secrets.token_hex(4)}.qubit-tmp", self.root / pid
+            try:
+                shutil.copytree(src, tmp, symlinks=True,
+                                ignore=lambda cur, names: [n for n in names if self._import_skip(Path(cur), src, n)])
+                self._write_meta(tmp, self._new_meta(pid, name, latest))  # replaces any .qubit_project.json (never copied)
+                os.rename(tmp, dest)  # fails if something took the id meanwhile; never overwrites
+            except BaseException:
+                if os.path.lexists(tmp):  # remove the half-copied destination
+                    try:
+                        shutil.rmtree(tmp, onexc=_force_remove)
+                    except OSError:
+                        pass
+                raise
+            return self._read_meta(dest, pid)
 
     def rename(self, pid: str, name: str) -> dict:
         check_id(pid)

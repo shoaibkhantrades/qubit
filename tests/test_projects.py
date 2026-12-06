@@ -163,7 +163,7 @@ def test_create_and_slug_dedup(pm):
 
 
 def test_create_name_validation(pm):
-    for bad in ("", "   ", "x" * 81, "a\nb", "a\x00b", None, 5):
+    for bad in ("", "   ", "x" * 81, "a\nb", "a\x00b", 5):  # None now means "auto-name" (Step 1.4d-1)
         with pytest.raises(ProjectError) as e:
             pm.create(bad)
         assert e.value.status == 400
@@ -712,3 +712,178 @@ def test_stop_all_stops_every_project_runner_and_session(client):
         s.kill = (lambda pid=pid: stopped.append(("session", pid)))
     app.state.stop_all()
     assert sorted(stopped) == sorted([(k, p) for p in ("legacy", "p1", "p2") for k in ("runner", "session")])
+
+
+# ---- Step 1.4d-1: clean "New Project" + Import Folder ----------------------------------------------------------------
+
+def _src(tmp_path, name="MyCode"):
+    s = tmp_path / "src" / name
+    (s / "sub").mkdir(parents=True)
+    (s / "a.py").write_text("print('a')\n", "utf-8")
+    (s / "sub" / "b.txt").write_text("b", "utf-8")
+    for d in (".git", ".venv", "venv", "__pycache__", "node_modules", ".qubit", "sub/__pycache__"):
+        (s / d).mkdir(parents=True, exist_ok=True)
+        (s / d / "junk.txt").write_text("x", "utf-8")
+    for f in ("c.pyc", "d.parquet", "e.npy", "sub/f.pyc"):
+        (s / f).write_bytes(b"\0" * 10)
+    return s
+
+
+def test_new_project_unique_names_and_seed(pm):
+    metas = [pm.create() for _ in range(3)]
+    assert [m["name"] for m in metas] == ["New Project", "New Project 2", "New Project 3"]
+    assert [m["id"] for m in metas] == ["new-project", "new-project-2", "new-project-3"]
+    d = pm.root / "new-project"
+    assert sorted(p.name for p in d.iterdir()) == [META, "main.py"]  # exactly one seeded file besides the metadata
+    text = (d / "main.py").read_text("utf-8")
+    assert text.startswith("#") and "import qb" in text
+    compile(text, "main.py", "exec")
+    assert pm.create("New Project")["name"] == "New Project"  # an explicit name is taken as given
+
+
+def test_new_project_skips_a_name_used_by_a_rename(pm):
+    pm.create()
+    pm.rename("new-project", "Other")
+    pm.create("Taken")
+    pm.rename("taken", "New Project")
+    assert pm.create()["name"] == "New Project 2"
+
+
+def test_import_copies_files_and_skips_ignored(pm, tmp_path):
+    s = _src(tmp_path)
+    before = _tree(s)
+    m = pm.import_folder(str(s))
+    assert m["name"] == "MyCode" and m["id"] == "mycode"
+    got = _tree(pm.root / "mycode")
+    assert got == sorted([META, "a.py", "sub", "sub/b.txt"])
+    assert (pm.root / "mycode" / "a.py").read_text("utf-8") == "print('a')\n"
+    assert _tree(s) == before and (s / ".git" / "junk.txt").is_file()  # source untouched
+    assert pm.get("mycode")[0] == m
+    assert not [p for p in pm.root.iterdir() if p.name.endswith(".qubit-tmp")]
+    assert pm.import_folder(str(s))["name"] == "MyCode 2"  # unique like New Project
+    assert pm.import_folder(str(s), "Mine")["name"] == "Mine"
+
+
+def test_import_replaces_existing_project_metadata(pm, tmp_path):
+    s = _src(tmp_path)
+    old = json.dumps({"id": "zzz", "name": "Evil", "created_at": "2000-01-01T00:00:00Z", "updated_at": "2000-01-01T00:00:00Z"})
+    (s / META).write_text(old, "utf-8")
+    m = pm.import_folder(str(s))
+    assert m["id"] == "mycode" and m["name"] == "MyCode" and m["created_at"] > "2001"
+    assert json.loads((pm.root / "mycode" / META).read_text("utf-8")) == m
+    assert (s / META).read_text("utf-8") == old
+
+
+def test_import_size_and_file_count_caps(pm, tmp_path, monkeypatch):
+    import qubit.projects as mod
+    s = _src(tmp_path)
+    (s / "big.bin").write_bytes(b"\0" * 2_000_000)
+    monkeypatch.setenv("QUBIT_IMPORT_MAX_MB", "1")
+    with pytest.raises(ProjectError) as e:
+        pm.import_folder(str(s))
+    assert e.value.status == 400 and "limit" in e.value.message
+    assert [p["id"] for p in pm.list()] == ["default"] and [p.name for p in pm.root.iterdir()] == ["default"]  # nothing created
+    monkeypatch.setenv("QUBIT_IMPORT_MAX_MB", "5")
+    assert pm.import_folder(str(s))["id"] == "mycode"
+    monkeypatch.setattr(mod, "IMPORT_MAX_FILES", 2)
+    with pytest.raises(ProjectError) as e:
+        pm.import_folder(str(s))
+    assert e.value.status == 400 and "files" in e.value.message
+    assert "mycode-2" not in os.listdir(pm.root)
+
+
+def test_import_ignored_data_does_not_count_toward_cap(pm, tmp_path, monkeypatch):
+    s = _src(tmp_path)
+    (s / "huge.parquet").write_bytes(b"\0" * 2_000_000)
+    monkeypatch.setenv("QUBIT_IMPORT_MAX_MB", "1")
+    assert pm.import_folder(str(s))["id"] == "mycode"
+    assert not (pm.root / "mycode" / "huge.parquet").exists()
+
+
+def test_import_rejects_bad_sources(pm, tmp_path):
+    from qubit import ROOT
+    f = tmp_path / "file.txt"
+    f.write_text("x", "utf-8")
+    inside = pm.root / "default"
+    nested = inside / "sub"
+    nested.mkdir()
+    for bad in ("", "   ", None, 5, str(tmp_path / "nope"), str(f), "relative/dir", str(pm.root), str(inside), str(nested),
+                str(pm.root.parent), str(ROOT), str(ROOT.parent)):
+        with pytest.raises(ProjectError) as e:
+            pm.import_folder(bad)
+        assert e.value.status == 400 and e.value.message, bad
+    assert [p["id"] for p in pm.list()] == ["default"] and _tree(inside) == sorted([META, "main.py", "sub"])
+
+
+def test_import_failure_cleans_up(pm, tmp_path, monkeypatch):
+    import qubit.projects as mod
+    s = _src(tmp_path)
+    real = mod.shutil.copytree
+
+    def boom(src, dst, *a, **kw):
+        real(src, dst, *a, **kw)  # a complete copy exists on disk, then the failure happens
+        raise OSError(13, "Permission denied")
+
+    monkeypatch.setattr(mod.shutil, "copytree", boom)
+    with pytest.raises(ProjectError) as e:
+        pm.import_folder(str(s))
+    assert e.value.status == 400 and "Permission denied" in e.value.message
+    assert [p.name for p in pm.root.iterdir()] == ["default"]
+    assert (s / "a.py").is_file()
+
+
+def test_import_skips_symlinks(pm, tmp_path):
+    s = _src(tmp_path)
+    secret = tmp_path / "secret.txt"
+    secret.write_text("outside", "utf-8")
+    _link_or_skip(secret, s / "link.txt")
+    pm.import_folder(str(s))
+    assert not os.path.lexists(pm.root / "mycode" / "link.txt")
+
+
+def test_api_new_project_and_import(client, tmp_path):
+    r = client.post("/api/projects", headers=H, json={"name": None})
+    assert r.status_code == 201 and r.json()["name"] == "New Project"
+    assert client.post("/api/projects", headers=H, json={"name": None}).json()["name"] == "New Project 2"
+    assert (client.tmp / "projects" / "new-project" / "main.py").read_text("utf-8").startswith("#")
+    assert client.post("/api/projects", headers=H, json={"name": ""}).status_code == 400  # explicit empty stays an error
+
+    s = _src(tmp_path)
+    r = client.post("/api/projects/import", headers=H, json={"path": str(s)})
+    assert r.status_code == 201 and r.json()["name"] == "MyCode" and (client.tmp / "projects" / "mycode" / "a.py").is_file()
+    r = client.post("/api/projects/import", headers=H, json={"path": str(s), "name": "Named"})
+    assert r.json()["name"] == "Named"
+    for body in ({"path": str(client.tmp / "projects" / "default")}, {"path": str(client.tmp / "nope")}, {"path": ""},
+                 {"path": str(s), "name": "x" * 81}):
+        r = client.post("/api/projects/import", headers=H, json=body)
+        assert r.status_code == 400 and isinstance(r.json()["detail"], str) and r.json()["detail"], body
+    assert client.post("/api/projects/import", headers=H, json={}).status_code == 422
+    assert client.post("/api/projects/import", json={"path": str(s)}).status_code == 401
+
+
+def test_window_api_pick_folder(monkeypatch):
+    import sys
+    import types
+    from qubit.server import WindowApi
+    wv = types.ModuleType("webview")
+    wv.FOLDER_DIALOG = 20
+    monkeypatch.setitem(sys.modules, "webview", wv)
+    api = WindowApi()
+    assert api.pick_folder() is None  # no window yet
+    seen = []
+
+    class Win:
+        def __init__(self, res):
+            self.res = res
+
+        def create_file_dialog(self, kind, *a, **kw):
+            seen.append(kind)
+            return self.res
+
+    api._bind(Win(("C:/x",)))
+    assert api.pick_folder() == "C:/x" and seen == [20]  # old enum
+    wv.FileDialog = types.SimpleNamespace(FOLDER=7)
+    api._bind(Win(None))
+    assert api.pick_folder() is None and seen[-1] == 7  # new enum, cancelled
+    api._bind(Win("D:/y"))
+    assert api.pick_folder() == "D:/y"
