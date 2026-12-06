@@ -990,7 +990,7 @@ def test_write_zip_contents_and_exclusions(pm, tmp_path):
     names = _zip_names(buf.getvalue())
     assert names == ["a.py", "empty/", "sub/b.txt"]  # no metadata file, no ignored dirs / patterns
     import zipfile
-    assert zipfile.ZipFile(io.BytesIO(buf.getvalue())).read("a.py") == b"print('a')\n"
+    assert zipfile.ZipFile(io.BytesIO(buf.getvalue())).read("a.py") == (pm.root / "orig" / "a.py").read_bytes()  # CRLF on Windows
     with pytest.raises(ProjectError) as e:
         pm.write_zip("ghost", io.BytesIO())
     assert e.value.status == 404
@@ -1046,7 +1046,7 @@ def test_list_with_stats_scan_and_cache(pm, tmp_path, monkeypatch):
     pm.import_folder(str(_src(tmp_path)), "Orig")
     (pm.root / "orig" / ".qubit").mkdir(exist_ok=True)
     row = next(p for p in pm.list_with_stats() if p["id"] == "orig")
-    assert row["file_count"] == 2 and row["size_bytes"] == len("print('a')\n") + 1  # a.py + sub/b.txt; ignored + metadata not counted
+    assert row["file_count"] == 2 and row["size_bytes"] == sum((pm.root / "orig" / f).stat().st_size for f in ("a.py", "sub/b.txt"))  # a.py + sub/b.txt; ignored + metadata not counted
     assert row["color"] is None and row["last_modified"].endswith("Z")
     (pm.root / "orig" / "new.py").write_text("12345", "utf-8")
     assert next(p for p in pm.list_with_stats() if p["id"] == "orig")["file_count"] == 2  # cached
