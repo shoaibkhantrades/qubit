@@ -8,11 +8,13 @@ import { ctxMenu, bindContext } from '/static/ctxmenu.js';
 import { initEditorOptions } from '/static/editopts.js';
 import { initTabs } from '/static/tabs.js';
 import { initPanelMenus, lsGet, lsSet } from '/static/panelmenus.js';
+import { api as pfetch, withProject, loadProjects } from '/static/projects.js';
 if (!window.Terminal || !window.FitAddon || !window.require) {
   document.body.innerHTML = '<pre class="fatal">Frontend libraries are missing.\nRun:  uv run qubit assets   (or: bash install.sh)\nThen reload this page.</pre>';
   throw new Error('vendor libraries missing');
 }
 const TOKEN = $('meta[name=qubit-token]').content;
+await loadProjects(); // active project id (server-remembered, else "default") must be known before the first scoped request / WebSocket
 const root = document.documentElement;
 const bc = new BroadcastChannel('qubit-results'); // live mirror for the pop-out Output window (same origin only)
 
@@ -23,7 +25,7 @@ for (const e of document.querySelectorAll('[data-k]')) e.textContent = keys(e.da
 for (const e of document.querySelectorAll('[title*=Mod],[title*=Alt]')) e.title = keys(e.title);
 
 async function api(url, method = 'GET', body) {
-  const r = await fetch(url, { method, headers: { 'X-Qubit-Token': TOKEN, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body && JSON.stringify(body) });
+  const r = await pfetch(url, { method, headers: { 'X-Qubit-Token': TOKEN, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body && JSON.stringify(body) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(j.detail || j.error || r.statusText), { status: r.status });
   return j;
@@ -139,7 +141,7 @@ function shellStart(fresh) {
   if (shWs && !fresh) return;
   if (shWs) { shWs.onclose = null; shWs.close(); sh.reset(); } // closing the socket kills the old shell tree server-side
   try { shFit.fit(); } catch { /* hidden */ }
-  const w = shWs = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/term?token=${TOKEN}&cols=${sh.cols}&rows=${sh.rows}`);
+  const w = shWs = new WebSocket(withProject(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/term?token=${TOKEN}&cols=${sh.cols}&rows=${sh.rows}`));
   const note = (s) => sh.write(`\r\n\x1b[2m[${s}: press Enter for a new shell]\x1b[0m\r\n`);
   w.onopen = () => { shLive = true; };
   w.onmessage = (e) => { const m = JSON.parse(e.data); if (m.type === 'output') sh.write(m.data); else if (m.type === 'exit') { shLive = false; note('process exited' + (m.code != null ? ' with code ' + m.code : '')); } else if (m.type === 'error') sh.write(`\x1b[91m${m.message}\x1b[0m\r\n`); };
@@ -503,7 +505,7 @@ function ui(state, text) {
 }
 const conn = (s, text) => { $('#st-conn').dataset.s = s; $('#st-conn').lastChild.textContent = text; };
 function connect() {
-  ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?token=${TOKEN}`);
+  ws = new WebSocket(withProject(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?token=${TOKEN}`));
   ws.onopen = () => { conn('ok', 'Connected'); if (!running) ui('idle'); if (wasDown) { wasDown = false; results.restore().catch(() => {}); } }; // reconnect: rebuild Output from the run store
   ws.onmessage = (e) => onMsg(JSON.parse(e.data));
   ws.onclose = () => { clearInterval(timer); wasDown = true; conn('offline', 'Disconnected'); ui('offline'); setTimeout(connect, 1000); };
