@@ -302,7 +302,7 @@ function toggleMenu(force) {
 }
 function renderMenu(confirmId = '', err = '') {
   menu.replaceChildren();
-  for (const [label, fn] of [['New Project', newProject], ['Open Project…', () => openProjectDialog()], ['Import Folder…', () => openProjectDialog({ importNow: true })]]) { // Step 1.4d-2
+  for (const [label, fn] of [['New Project', newProject], ['Open Project…', () => openProjectDialog()]]) { // Step 1.4d-2
     const b = mk('button', 'pb-act', label); b.type = 'button'; b.onclick = () => { toggleMenu(false); fn(); }; menu.append(b);
   }
   menu.append(mk('hr', 'pb-sep'));
@@ -502,11 +502,8 @@ export async function initProjectBar() { // call once, after loadProjects(). Nev
     if (!state.list.length) { for (const e of [wrapEl, add, menuBtn]) if (e) e.hidden = true; return; } // legacy server without projects: title row without tabs
     inited = true;
     const box = document.getElementById('wl-box'); // welcome screen buttons (Step 1.4d-2)
-    if (box) {
-      const wh = importBlock(() => box); document.getElementById('wl-host').append(wh.el);
+    if (box) { // welcome screen: only "Open Project" (the import button lives inside that modal)
       document.getElementById('wl-open').onclick = () => openProjectDialog();
-      document.getElementById('wl-imp').onclick = () => wh.trigger();
-      addEventListener('qubit:project', () => wh.say('')); // a message belongs to the project screen it was shown on
       box.hidden = false;
     }
     let saved = null;
