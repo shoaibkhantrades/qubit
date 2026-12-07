@@ -21,16 +21,9 @@
 <div id="app" data-s="idle">
   <header id="top">
     <div class="brand wm pywebview-drag-region" aria-label="Qubit"><b>Q</b>ubit</div>
-    <button id="pb-cur" class="pb-cur" type="button" aria-haspopup="dialog" aria-expanded="false" title="Switch project"><i class="cdot"></i><span class="nm">Projects</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>
-    <div id="pb-wrap">
-      <button id="pb-l" class="pb-nav" type="button" aria-label="Scroll project tabs left" title="Scroll tabs left" tabindex="-1" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5"/></svg></button>
-      <div id="pb-tabs" role="tablist" aria-label="Open projects"></div>
-      <button id="pb-r" class="pb-nav" type="button" aria-label="Scroll project tabs right" title="Scroll tabs right" tabindex="-1" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg></button>
-    </div>
-    <button id="pb-add" class="ib" type="button" aria-label="New project" title="New project (Ctrl+Alt+T)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></button>
+    <button id="pb-cur" class="pb-cur" type="button" aria-expanded="false" title="Projects (Ctrl+Shift+A to switch)"><i class="cdot"></i><span class="nm">Projects</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>
     <div class="tb-drag sp pywebview-drag-region"></div>
     <span id="crumb" hidden></span>
-    <button id="pb-all" class="pb-all" type="button" aria-haspopup="true" aria-expanded="false" title="All projects"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="5" height="5"/><rect x="9" y="2" width="5" height="5"/><rect x="2" y="9" width="5" height="5"/><circle cx="11.5" cy="11.5" r="2.5"/><path d="m13.4 13.4 1.8 1.8"/></svg><span class="lbl">All Projects</span></button>
     <i class="tb-sep" aria-hidden="true"></i>
     <div class="tb-tools">
       <span class="acts lay" role="group" aria-label="Layout"><button id="lay-explorer" class="ib" aria-pressed="true" aria-label="Explorer" title="Hide Explorer (Mod+B)"><i data-i="layout-left"></i></button><button id="lay-bottom" class="ib" aria-pressed="true" aria-label="Panel" title="Hide panel (Mod+J)"><i data-i="layout-bottom"></i></button><button id="lay-results" class="ib" aria-pressed="true" aria-label="Output" title="Hide Output (Mod+Alt+B)"><i data-i="layout-right"></i></button></span>
@@ -43,7 +36,6 @@
       <button id="wc-close" type="button" class="close" aria-label="Close" title="Close"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="m.5.5 9 9m0-9-9 9"/></svg></button>
     </div>
   </header>
-  <div id="pb-menu" role="menu" aria-label="All projects" hidden></div>
   <div id="pb-err" role="alert" hidden></div>
   <main id="main">
     <aside id="explorer" aria-label="Explorer">
@@ -59,24 +51,10 @@
         <div id="editor"></div>
         <div id="empty"><div class="welcome">
           <div class="wm big" aria-hidden="true"><b>Q</b>ubit</div>
-          <p>Open a file from the explorer to begin.</p>
-          <div id="wl-box" class="wl-box" hidden><div class="wl-acts"><button id="wl-open" class="btn primary" type="button">Open Project</button></div></div>
-          <dl class="keys">
-            <dt>New file</dt><dd><kbd data-k="Alt"></kbd><kbd>N</kbd></dd>
-            <dt>New folder</dt><dd><kbd data-k="Alt"></kbd><kbd data-k="Shift"></kbd><kbd>N</kbd></dd>
-            <dt>Run file</dt><dd><kbd data-k="Mod"></kbd><kbd>Enter</kbd></dd>
-            <dt>Run cell (# %%)</dt><dd><kbd data-k="Shift"></kbd><kbd>Enter</kbd></dd>
-            <dt>Run all cells</dt><dd><kbd data-k="Mod"></kbd><kbd data-k="Shift"></kbd><kbd>Enter</kbd></dd>
-            <dt>Stop run</dt><dd><kbd data-k="Mod"></kbd><kbd>.</kbd></dd>
-            <dt>Quick open file</dt><dd><kbd data-k="Mod"></kbd><kbd>P</kbd></dd>
-            <dt>Switch recent tab</dt><dd><kbd data-k="Alt"></kbd><kbd>Q</kbd></dd>
-            <dt>Close tab</dt><dd><kbd data-k="Alt"></kbd><kbd>W</kbd></dd>
-            <dt>Reopen closed tab</dt><dd><kbd data-k="Alt"></kbd><kbd data-k="Shift"></kbd><kbd>T</kbd></dd>
-            <dt>Toggle word wrap</dt><dd><kbd data-k="Alt"></kbd><kbd>Z</kbd></dd>
-            <dt>Toggle explorer</dt><dd><kbd data-k="Mod"></kbd><kbd>B</kbd></dd>
-            <dt>Toggle panel</dt><dd><kbd data-k="Mod"></kbd><kbd>J</kbd></dd>
-            <dt>Toggle output</dt><dd><kbd data-k="Mod"></kbd><kbd data-k="Alt"></kbd><kbd>B</kbd></dd>
-          </dl>
+          <p id="wl-sub" class="wl-sub">Open a file from the Explorer, or start a new one.</p>
+          <div id="wl-box" class="wl-box"><div class="wl-acts"><button id="wl-open" class="btn primary" type="button">Open Project</button><button id="wl-import" class="btn" type="button">Import Folder</button><button id="wl-new" class="btn" type="button">New File</button></div></div>
+          <section id="wl-recent" class="wl-sec" aria-label="Recent files" hidden><h2>Recent files</h2><ul class="wl-recent"></ul></section>
+          <section class="wl-sec" aria-label="Shortcuts"><h2>Shortcuts</h2><dl id="wl-keys" class="wl-keys"></dl><button id="wl-all" class="wl-all" type="button">All shortcuts</button></section>
         </div></div>
       </div>
       <div class="split h" role="separator" aria-orientation="horizontal" aria-label="Resize bottom panel" tabindex="0" data-var="--bottom-h" data-axis="y" data-sign="-1"></div>

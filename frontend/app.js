@@ -8,7 +8,8 @@ import { ctxMenu, bindContext } from '/static/ctxmenu.js';
 import { initEditorOptions } from '/static/editopts.js';
 import { initTabs } from '/static/tabs.js';
 import { initPanelMenus, lsGet, lsSet } from '/static/panelmenus.js';
-import { api as pfetch, withProject, loadProjects, initProjectBar, getActive, getUi, hasUi, trackModel } from '/static/projects.js';
+import { api as pfetch, withProject, loadProjects, initProjectBar, getActive, getUi, hasUi, trackModel, state as pstate } from '/static/projects.js';
+import { initWelcome } from '/static/welcome.js';
 if (!window.Terminal || !window.FitAddon || !window.require) {
   document.body.innerHTML = '<pre class="fatal">Frontend libraries are missing.\nRun:  uv run qubit assets   (or: bash install.sh)\nThen reload this page.</pre>';
   throw new Error('vendor libraries missing');
@@ -255,7 +256,7 @@ function syncUi(u) { // live state -> u
 }
 function writeUi(pid, u) { // qubit.ui.<pid>; never before the saved tabs were reopened (a partial list would overwrite them)
   if (!u.restored) return;
-  try { localStorage.setItem('qubit.ui.' + pid, JSON.stringify({ v: 1, active: u.active, x: [...u.expanded], tabs: u.tabs.filter((t) => !t.untitled).map((t) => ({ p: t.path, pin: !!t.pinned, pv: !!t.preview, view: u.views.get(t.path) || null })) })); } catch { /* storage blocked or full */ }
+  try { localStorage.setItem('qubit.ui.' + pid, JSON.stringify({ v: 1, active: u.active, x: [...u.expanded], tabs: u.tabs.filter((t) => !t.untitled).map((t) => ({ p: t.path, pin: !!t.pinned, pv: !!t.preview, view: u.views.get(t.path) || null })), recent: (u.recent || []).slice(0, 10) })); } catch { /* storage blocked or full */ }
 }
 let uiT = 0;
 function flushUi() { clearTimeout(uiT); if (!hasUi(curPid)) return; const u = getUi(curPid); if (u.restored) { syncUi(u); writeUi(curPid, u); } }
@@ -268,6 +269,7 @@ async function restoreUi(pid, tk) { // reopen the saved tabs of `pid` (after its
   if (u.restored || tk !== switchTk || !loaded) return;
   const s = uiRead('qubit.ui.' + pid) || (pid === 'default' ? uiRead('qubit.tabs.v1.' + wsId) : null); // the pre-1.4c workspace tabs belong to the default project
   if (s?.v === 1 && Array.isArray(s.tabs)) {
+    u.recent = Array.isArray(s.recent) ? s.recent.filter((p) => typeof p === 'string').slice(0, 10) : [];
     if (Array.isArray(s.x)) { expanded.clear(); for (const p of s.x) if (typeof p === 'string') expanded.add(p); }
     for (const x of s.tabs.slice(0, 40)) {
       if (typeof x?.p !== 'string' || tabs.has(x.p) || !find(x.p)) continue;
@@ -308,8 +310,8 @@ function activate(path) {
   if (t?.view) editor.restoreViewState(t.view);
   $('#empty').hidden = !!t; $('#crumb').textContent = t ? 'workspace  ›  ' + path.replaceAll('/', '  ›  ') : '';
   $('#st-lang').textContent = t ? LANG_NAME[t.model.getLanguageId()] : ''; if (!t) $('#st-pos').textContent = '';
-  if (t) { setSel(path, false); for (let d = dirname(path); d; d = dirname(d)) expanded.add(d); editor.focus(); T.touch(path); }
-  T.draw(); renderTree();
+  if (t) { setSel(path, false); for (let d = dirname(path); d; d = dirname(d)) expanded.add(d); editor.focus(); T.touch(path); if (!t.untitled) { const u = getUi(curPid); u.recent = [path, ...(u.recent || []).filter((p) => p !== path)].slice(0, 10); } }
+  T.draw(); renderTree(); welcome?.refresh();
 }
 const track = (tab) => tab.model.onDidChangeContent(() => { // dirty dot; the first edit keeps a preview tab
   if (tab.reloading) return; const d = tab.model.getAlternativeVersionId() !== tab.savedVer;
@@ -337,7 +339,7 @@ function newUntitled() { // Untitled-N.py: a real model, lint/format work; Save 
 $('#tab-new').onclick = newUntitled;
 const revealInTree = (p, focus = true) => { for (let d = dirname(p); d; d = dirname(d)) expanded.add(d); setSel(p, false); renderTree(); if (focus) $('#tree').focus(); };
 const renameFile = (p) => { const n = find(p); if (n) { revealInTree(p, false); rename(n); } };
-let lang = null, cells = null, eo = null; // language tools (lang.js) and session cells (cells.js), created in the boot section
+let lang = null, cells = null, eo = null, welcome = null; // language tools (lang.js), session cells (cells.js) and the empty-workspace screen (welcome.js), created in the boot section
 async function save(t) { // throws on failure
   if (!t || !t.dirty) return;
   if (t.untitled) return saveAs(t);
@@ -613,19 +615,30 @@ function connect(pid) { // one /ws per visited project, kept alive while hidden;
     u.wsT = setTimeout(() => connect(pid), BACKOFF[Math.min(u.wsTry++, BACKOFF.length - 1)]); // 1s, 2s, 5s, 5s ...
   };
 }
-let pop = null, popTimer = 0, live = null;
+let pop = null, popTimer = 0, live = null, popApp = false; // pop: browser window handle | popApp: an app (pywebview) pop-out window is open
+const pwApi = () => window.pywebview?.api, popOn = () => popApp || !!(pop && !pop.closed);
 function relay(m) { // main window -> pop-out: same message content as the WebSocket, only while a pop-out is open (session items carry `run` and stay in the main window)
   if ((m.type === 'result' || m.type === 'clear') && m.run) return;
   if (m.type === 'started') live = { run: m.run, path: m.path }; else if (m.type === 'exit') live = null;
-  if (pop && !pop.closed && ['started', 'result', 'clear', 'exit'].includes(m.type)) bc.postMessage(m.type === 'started' ? { t: 'started', ...live } : m.type === 'result' ? { t: 'result', item: m.item } : { t: m.type });
+  if (popOn() && ['started', 'result', 'clear', 'exit'].includes(m.type)) bc.postMessage(m.type === 'started' ? { t: 'started', ...live } : m.type === 'result' ? { t: 'result', item: m.item } : { t: m.type });
 }
 addEventListener('message', (e) => { // pop-out asks for the token: only our own pop-out window, same origin
   if (e.origin !== location.origin || !pop || e.source !== pop || e.data?.type !== 'qubit-popout-hello') return;
   pop.postMessage({ type: 'qubit-popout-init', token: TOKEN, live: running ? live : null }, location.origin);
 });
-$('#popout').onclick = () => {
+bc.onmessage = ({ data }) => { if (data?.t === 'hello' && popOn()) bc.postMessage({ t: 'init', live: running ? live : null }); }; // an app pop-out has no opener to hand it the live run: it asks here
+$('#popout').onclick = async () => {
+  const url = withProject('/static/popout.html'); // ?project=<active id>: the pop-out shows THIS project's output
+  if (typeof pwApi()?.open_popout === 'function') { // app window: Qubit opens it itself, never the system browser
+    let ok = false; try { ok = await pwApi().open_popout(url, 'Qubit: Output', 980, 760); } catch { /* bridge gone */ }
+    if (!ok) return toast('Could not open the Output window');
+    if (popApp) return;
+    popApp = true; togglePanel('results', true); clearInterval(popTimer);
+    popTimer = setInterval(async () => { let on = true; try { on = await pwApi().popout_open(); } catch { /* ignore */ } if (!on) { clearInterval(popTimer); popApp = false; togglePanel('results', false); } }, 600); // closing the window brings the panel back
+    return;
+  }
   if (pop && !pop.closed) return pop.focus();
-  pop = window.open('/static/popout.html', 'qubit-output', 'popup=yes,width=980,height=760');
+  pop = window.open(url, 'qubit-output', 'popup=yes,width=980,height=760');
   if (!pop) return toast('The browser blocked the pop-up: allow pop-ups for this page and try again');
   togglePanel('results', true); clearInterval(popTimer); // Output collapses here while it lives in its own window
   popTimer = setInterval(() => { if (pop.closed) { clearInterval(popTimer); pop = null; togglePanel('results', false); } }, 400); // closing the window brings the panel back
@@ -674,6 +687,7 @@ const stopRun = () => cells?.busy() ? cells.interrupt() : running && sock()?.rea
 $('#stop').onclick = stopRun;
 
 // ---- boot ----
+welcome = initWelcome({ $, keys, project: () => pstate.list.find((p) => p?.id === pstate.active)?.name || pstate.active || '', recent: () => (getUi(curPid).recent || []).filter((p) => find(p)).slice(0, 5), open: (p) => openFile(p), newFile: () => $('#new-file').click(), shown: () => !tabs.size });
 lang = initLang({ monaco, editor, $, h, ic, token: TOKEN, tabs, open: openFile, toast });
 cells = initCells({ monaco, editor, $, menu, toast, send: (m) => sock()?.readyState === WebSocket.OPEN && (sock().send(JSON.stringify(m)), true), pathOf: (m) => [...tabs.values()].find((t) => t.model === m)?.path,
   onState(state, m) { // session cell lifecycle -> the same run pill / Stop button / Output panel as a Run

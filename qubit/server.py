@@ -3,7 +3,7 @@ import asyncio, atexit, hashlib, mimetypes, os, secrets, shutil, signal, socket,
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlencode, urljoin, urlparse
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -695,10 +695,18 @@ class WindowApi:
     """JS bridge for the frameless title bar (window.pywebview.api.*). Only the public methods are exposed; the window handle is kept
     in a private attribute so pywebview does not walk into it."""
 
-    def __init__(self, projects: ProjectManager | None = None) -> None:
+    _MIN_SIZE = (900, 600)  # same as create_window(min_size=...)
+
+    def __init__(self, projects: ProjectManager | None = None, base: str = "", token: str = "", state_file: Path | None = None) -> None:
         self._window = None
         self._max = False
         self._pm = projects  # project folder manager (set by _open_window); None = the project methods return None
+        self._base = base.rstrip("/")  # "http://127.0.0.1:<port>": pop-outs may only open Qubit's own pages
+        self._token = token  # handed to pop-out windows over their own bridge, never put in a URL
+        self._state_file = state_file  # remembered window size / position (.qubit/window_state.json)
+        self._pops: dict = {}  # pop-out key -> pywebview window
+        self._down = False
+        self._normal = None  # last known non-maximized bounds
 
     def _project(self, pid):
         """(meta, folder) of a project, or None when it is unknown / invalid / there is no manager."""
@@ -733,9 +741,168 @@ class WindowApi:
             self._window.restore()
             self._max = False
         else:
+            self._remember_normal()
+            self._fit_work_area()
             self._window.maximize()
             self._max = True
         return self._max
+
+    def _fit_work_area(self) -> None:
+        """A borderless WinForms window maximizes over the taskbar: limit it to the monitor's work area first (no-op elsewhere)."""
+        native = getattr(self._window, "native", None)
+        if native is None or sys.platform != "win32":
+            return
+        try:
+            from System.Drawing import Rectangle  # pythonnet, only present with the WinForms backend
+            from System.Windows.Forms import Screen
+            scr = Screen.FromControl(native)
+            wa, b = scr.WorkingArea, scr.Bounds
+            native.MaximizedBounds = Rectangle(wa.X - b.X, wa.Y - b.Y, wa.Width, wa.Height)  # relative to the monitor
+        except Exception:
+            pass
+
+    def _remember_normal(self) -> None:
+        try:
+            w = self._window
+            if w is not None and not self._max:
+                self._normal = {"x": int(w.x), "y": int(w.y), "width": int(w.width), "height": int(w.height)}
+        except Exception:
+            pass
+
+    def get_bounds(self) -> dict | None:
+        """Window position and size in the units move() / resize() take; the page's edge handles resize through this."""
+        w = self._window
+        if w is None:
+            return None
+        try:
+            return {"x": int(w.x), "y": int(w.y), "width": int(w.width), "height": int(w.height)}
+        except Exception:
+            return None
+
+    def set_bounds(self, x: int, y: int, width: int, height: int) -> bool:
+        """Move + resize (never below the minimum size). Ignored while maximized."""
+        w = self._window
+        if w is None or self.is_maximized():
+            return False
+        try:
+            x, y, width, height = int(x), int(y), max(self._MIN_SIZE[0], int(width)), max(self._MIN_SIZE[1], int(height))
+            w.resize(width, height)
+            w.move(x, y)
+            return True
+        except Exception:
+            return False
+
+    # ---- pop-out windows (Output): real pywebview windows, never the system browser ----
+    def open_popout(self, url: str, title: str = "Qubit", width: int = 980, height: int = 760) -> bool:
+        """Open one of Qubit's own /static/*.html pages in a second app window. url may be relative; only ?project=<id> is kept. False = refused / failed."""
+        if self._window is None or not self._base or self._down:
+            return False
+        try:
+            u = urlparse(urljoin(self._base + "/", str(url)))
+            if f"{u.scheme}://{u.netloc}" != self._base or not u.path.startswith("/static/") or not u.path.endswith(".html") or ".." in u.path:
+                return False
+            pid = (parse_qs(u.query).get("project") or [""])[0]
+            if pid and self._project(pid) is None:
+                return False
+            target = self._base + u.path + (("?" + urlencode({"project": pid})) if pid else "")
+            old = self._pops.get(target)
+            if old is not None:
+                try:
+                    old.show()  # already open: bring it forward instead of a second copy
+                    return True
+                except Exception:
+                    self._pops.pop(target, None)
+            import webview
+            pop = _PopApi(self)
+            win = webview.create_window(str(title)[:80] or "Qubit", target, width=max(480, min(int(width), 3000)), height=max(320, min(int(height), 2400)),
+                                        min_size=(480, 320), resizable=True, js_api=pop)  # storage_path / private_mode are start()-wide: same profile as the main window
+            pop._window = win
+            self._pops[target] = win
+            try:
+                win.events.closed += lambda *_: self._pops.pop(target, None)
+            except Exception:
+                pass
+            return True
+        except Exception:
+            return False
+
+    def popout_open(self) -> bool:
+        """True while at least one pop-out window is open (the page polls this to bring the Output panel back)."""
+        return bool(self._pops)
+
+    # ---- remembered size / position ----
+    def _load_state(self) -> dict | None:
+        try:
+            d = json.loads(self._state_file.read_text("utf-8")) if self._state_file else None
+        except (OSError, ValueError):
+            return None
+        return d if isinstance(d, dict) else None
+
+    def _save_state(self) -> None:
+        if not self._state_file or self._window is None:
+            return
+        try:
+            self.is_maximized()
+            b = self._normal if self._max and self._normal else self.get_bounds()
+            if not b:
+                return
+            self._state_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._state_file.with_name(self._state_file.name + ".tmp")
+            tmp.write_text(json.dumps({**b, "maximized": bool(self._max)}), "utf-8")
+            os.replace(tmp, self._state_file)
+        except Exception:
+            pass
+
+    def _restore_state(self) -> None:
+        """Called once the window is shown: reapply the saved size / position when it still fits a visible screen."""
+        st, w = self._load_state(), self._window
+        if not st or w is None:
+            return
+        try:
+            width, height = int(st["width"]), int(st["height"])
+            x, y = int(st["x"]), int(st["y"])
+        except (KeyError, TypeError, ValueError):
+            return
+        screens = []
+        try:
+            import webview
+            screens = [(int(s.x), int(s.y), int(s.width), int(s.height)) for s in getattr(webview, "screens", [])]
+        except Exception:
+            pass
+        if screens:
+            if not any(sx <= x + 80 < sx + sw and sy <= y + 10 < sy + sh for sx, sy, sw, sh in screens):
+                x = y = None  # off screen (monitor unplugged): keep the default position
+            big = max(screens, key=lambda s: s[2] * s[3])
+            width, height = min(width, big[2]), min(height, big[3])
+        width, height = max(self._MIN_SIZE[0], width), max(self._MIN_SIZE[1], height)
+        try:
+            before = int(w.width)
+            w.resize(width, height)
+            got = int(w.width)
+            if before and got and abs(got - width) > 3:  # resize() and width disagree on units (DPI scaling): correct once
+                w.resize(max(self._MIN_SIZE[0], round(width * width / got)), max(self._MIN_SIZE[1], round(height * width / got)))
+            if x is not None:
+                w.move(x, y)
+            self._normal = {"x": x if x is not None else int(w.x), "y": y if y is not None else int(w.y), "width": width, "height": height}
+            if st.get("maximized"):
+                self._fit_work_area()
+                w.maximize()
+                self._max = True
+        except Exception:
+            pass
+
+    def _shutdown(self) -> None:
+        """Main window is going away: remember its bounds, close every pop-out (idempotent)."""
+        if self._down:
+            return
+        self._save_state()
+        self._down = True
+        for w in list(self._pops.values()):
+            try:
+                w.destroy()
+            except Exception:
+                pass
+        self._pops.clear()
 
     def pick_folder(self) -> str | None:
         """Native folder chooser; returns the chosen path or None when cancelled / unavailable."""
@@ -801,6 +968,22 @@ class WindowApi:
 
     def close(self) -> None:
         """destroy() ends webview.start(); serve() then runs the normal shutdown (stop children, uvicorn lifespan)."""
+        self._shutdown()
+        if self._window is not None:
+            self._window.destroy()
+
+
+class _PopApi:
+    """Bridge of a pop-out window: it can fetch the session token and close itself, nothing else."""
+
+    def __init__(self, owner: WindowApi) -> None:
+        self._owner = owner
+        self._window = None
+
+    def get_token(self) -> str:
+        return self._owner._token
+
+    def close(self) -> None:
         if self._window is not None:
             self._window.destroy()
 
@@ -817,12 +1000,20 @@ def _open_window(url: str, projects: ProjectManager | None = None) -> bool:
         store = ROOT / ".qubit" / "webview"  # fixed profile dir: localStorage (theme/tabs/layout) survives restarts
         store.mkdir(parents=True, exist_ok=True)
         native = os.environ.get("QUBIT_NATIVE_FRAME") == "1"
-        api = None if native else WindowApi(projects)  # no bridge with the native frame: the page then keeps its own window buttons hidden
+        pu = urlparse(url)
+        api = None if native else WindowApi(projects, f"{pu.scheme}://{pu.netloc}", (parse_qs(pu.query).get("t") or [""])[0], ROOT / ".qubit" / "window_state.json")  # no bridge with the native frame: the page then keeps its own window buttons hidden
         win = webview.create_window("Qubit", url, width=1440, height=900, min_size=(900, 600), resizable=True,
                                     frameless=not native, easy_drag=False, js_api=api)
         if api is not None:
             api._bind(win)
+            try:  # remembered size / position; closing the main window closes the pop-outs too
+                win.events.shown += lambda *_: api._restore_state()
+                win.events.closing += lambda *_: api._shutdown()
+            except Exception:
+                pass
         webview.start(private_mode=False, storage_path=str(store))
+        if api is not None:
+            api._shutdown()  # idempotent; also covers a backend that fires no closing event
         return True
     except Exception as e:  # headless box, missing WebView2/GTK/Qt runtime, ...
         print(f"Could not start the desktop window ({type(e).__name__}: {e}). Falling back to your web browser.", flush=True)

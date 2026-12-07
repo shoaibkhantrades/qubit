@@ -103,8 +103,8 @@ const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls)
 const projOf = (id) => state.list.find((p) => p?.id === id);
 const nameOf = (id) => projOf(id)?.name || id;
 const sel = (id) => `[data-id="${CSS.escape(id)}"]`;
-let bar, app, strip, wrapEl, navL, navR, menu, menuBtn, errBox, inited = false, winInited = false;
-let open = [], running = new Set(), runsMissing = false, polling = false, menuOpen = false, saveChain = Promise.resolve();
+let bar, app, errBox, inited = false, winInited = false;
+let open = [], running = new Set(), runsMissing = false, polling = false, saveChain = Promise.resolve();
 // Step 1.4e-2: pinned = subset of open (always the leftmost tabs) | closed = closed project ids, newest last, max MAX_CLOSED | mru = most recently used first | listAt = last project list refresh
 let pinned = new Set(), closed = [], mru = [], listAt = 0;
 
@@ -127,114 +127,25 @@ function showErr(anchor, msg) { // one inline error bubble under the bar, aligne
   errBox.style.left = Math.max(0, Math.min(a.left - b.left, b.width - errBox.offsetWidth - 8)) + 'px';
 }
 
-function tabEl(id) {
-  const name = nameOf(id), t = mk('div', 'pb-tab'), x = mk('button', 'x', '×');
-  t.dataset.id = id; t.setAttribute('role', 'tab'); t.setAttribute('aria-label', name); // no native title: the hover card (Step 1.4e-2) shows the details
-  x.type = 'button'; x.tabIndex = -1; x.setAttribute('aria-label', 'Close tab'); x.title = 'Close tab (Ctrl+Alt+W)';
-  t.append(mk('i', 'dot'));
-  if (pinned.has(id)) { t.classList.add('pinned'); t.append(pinIcon('pinic pin')); } // pinned: icon only (CSS hides the name and the x)
-  t.append(mk('span', 'nm', name), x);
-  return t;
-}
-const tabIds = () => [...strip.querySelectorAll('.pb-tab:not(.new)')].map((t) => t.dataset.id);
-const sameTabs = () => { const a = tabIds(); return a.length === open.length && a.every((id, i) => id === open[i]); };
-const reveal = (id) => strip.querySelector('.pb-tab' + sel(id))?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-function paint() { // classes only (no rebuild): keeps focus and an open rename field
-  const solo = open.length < 2;
-  for (const t of strip.querySelectorAll('.pb-tab:not(.new)')) {
-    const on = t.dataset.id === state.active;
-    t.classList.toggle('on', on); t.classList.toggle('solo', solo); t.setAttribute('aria-selected', String(on)); t.tabIndex = on ? 0 : -1;
-    t.toggleAttribute('data-run', running.has(t.dataset.id));
-    tint(t, projOf(t.dataset.id));
-  }
+function paint() { // running dots on the launcher cards + the header chip (no rebuild: keeps an open rename field / colour row)
+  if (lcGrid) for (const c of lcGrid.querySelectorAll('.lc')) c.toggleAttribute('data-run', running.has(c.dataset.id));
   syncChip();
-}
-function render(focusId) {
-  strip.replaceChildren(...open.map(tabEl));
-  paint(); navUpdate();
-  if (focusId) strip.querySelector('.pb-tab' + sel(focusId))?.focus();
-}
-
-function navUpdate() { // ‹ › only while tabs overflow, and only on the side that still has hidden tabs
-  if (!strip) return;
-  const over = strip.scrollWidth > strip.clientWidth + 1;
-  navL.hidden = !over || strip.scrollLeft < 2;
-  navR.hidden = !over || strip.scrollLeft + strip.clientWidth >= strip.scrollWidth - 2;
-}
-
-// ---- drag to reorder: the dragged tab follows the pointer (translateX, no ghost); neighbours swap when its centre crosses theirs ----
-let drag = null, swallowClick = false;
-const tabsOnly = () => [...strip.querySelectorAll('.pb-tab:not(.new)')];
-const midOf = (el) => { const r = el.getBoundingClientRect(); return r.left + r.width / 2; };
-function dragDown(e) {
-  if (e.button !== 0 || e.target.closest('.x, input')) return;
-  const t = e.target.closest('.pb-tab:not(.new)');
-  if (!t || open.length < 2 || t.querySelector('input')) return;
-  hoverHide();
-  drag = { t, id: t.dataset.id, pid: e.pointerId, x0: e.clientX, left0: t.getBoundingClientRect().left, on: false };
-  addEventListener('pointermove', dragMove); addEventListener('pointerup', dragUp); addEventListener('pointercancel', dragUp); addEventListener('keydown', dragKey, true);
-}
-function dragMove(e) {
-  if (!drag || e.pointerId !== drag.pid) return;
-  if (!drag.on) {
-    if (Math.abs(e.clientX - drag.x0) < 5) return; // below the threshold it is still a click / double-click
-    drag.on = true; strip.classList.add('dragging'); drag.t.classList.add('drag');
-    try { drag.t.setPointerCapture(e.pointerId); } catch { /* window-level listeners still work */ }
-  }
-  const r = strip.getBoundingClientRect();
-  if (e.clientX < r.left + 24) strip.scrollLeft -= 14; else if (e.clientX > r.right - 24) strip.scrollLeft += 14; // edge auto-scroll
-  const t = drag.t, w = t.offsetWidth, pin = pinned.has(drag.id);
-  let want = Math.max(r.left, Math.min(r.right - w, drag.left0 + e.clientX - drag.x0));
-  t.style.transform = '';
-  const before = new Map(tabsOnly().map((x) => [x, x.getBoundingClientRect().left])); // FLIP: neighbours slide to their new slot (CSS transform transition, 150ms)
-  const grp = tabsOnly().filter((x) => pinned.has(x.dataset.id) === pin), lo = grp[0].getBoundingClientRect().left, hi = grp[grp.length - 1].getBoundingClientRect().right; // a tab stays inside its own group: pinned | unpinned
-  want = Math.max(lo, Math.min(hi - w, want));
-  for (let n = tabsOnly().length; n-- > 0;) { // swap with a neighbour of the same group once the dragged centre passes its centre
-    const c = want + w / 2, p = t.previousElementSibling, nx = t.nextElementSibling;
-    if (p?.classList.contains('pb-tab') && pinned.has(p.dataset.id) === pin && c < midOf(p)) strip.insertBefore(t, p);
-    else if (nx?.classList.contains('pb-tab') && !nx.classList.contains('new') && pinned.has(nx.dataset.id) === pin && c > midOf(nx)) nx.after(t);
-    else break;
-  }
-  for (const x of tabsOnly()) {
-    if (x === t) continue;
-    const dx = before.get(x) - x.getBoundingClientRect().left;
-    if (Math.abs(dx) > 0.5) { x.style.transition = 'none'; x.style.transform = `translateX(${dx}px)`; x.getBoundingClientRect(); x.style.transition = ''; x.style.transform = ''; }
-  }
-  t.style.transform = `translateX(${want - t.getBoundingClientRect().left}px)`;
-}
-function dragKey(e) { if (e.key === 'Escape' && drag?.on) { e.preventDefault(); e.stopPropagation(); dragEnd(true); } }
-const dragUp = (e) => { if (drag && e.pointerId === drag.pid) dragEnd(e.type === 'pointercancel'); };
-function dragEnd(cancel) {
-  const d = drag; drag = null;
-  removeEventListener('pointermove', dragMove); removeEventListener('pointerup', dragUp); removeEventListener('pointercancel', dragUp); removeEventListener('keydown', dragKey, true);
-  if (!d?.on) return;
-  swallowClick = true; setTimeout(() => { swallowClick = false; }, 0); // the click that follows the drop must not activate / rename
-  strip.classList.remove('dragging'); d.t.classList.remove('drag'); d.t.style.transform = '';
-  if (cancel) { render(); return; }
-  const ids = tabsOnly().map((t) => t.dataset.id), changed = ids.join('\n') !== open.join('\n');
-  open = ids;
-  if (d.id !== state.active) setActive(d.id); // dropping a tab also activates it; the "qubit:project" handler repaints + persists
-  else if (changed) persist();
-  navUpdate();
 }
 
 function activate(id) { // open (if needed) and activate; setActive() fires "qubit:project", whose handler repaints + persists
   const added = !open.includes(id);
   if (added) { open.push(id); closed = closed.filter((x) => x !== id); } // a reopened project leaves the closed stack
   if (id !== state.active) setActive(id);
-  else if (added) { render(); persist(); }
-  reveal(id);
+  else if (added) persist();
 }
 function closeTabs(ids, keep) { // closes tabs only (projects stay on disk); at least one tab always stays. keep: the tab to activate if the active one is among them
   const gone = ids.filter((id, k) => open.includes(id) && ids.indexOf(id) === k);
   if (!gone.length || gone.length >= open.length) return;
-  const wasActive = gone.includes(state.active), i = open.indexOf(state.active), hadFocus = strip.contains(document.activeElement);
-  hoverHide();
+  const wasActive = gone.includes(state.active), i = open.indexOf(state.active);
   for (const id of gone) { pushClosed(id); pinned.delete(id); mru = mru.filter((x) => x !== id); disposeProjectUi(id); } // before setActive(): the handler must not park a project that is gone
   open = open.filter((id) => !gone.includes(id));
   const next = !wasActive ? state.active : keep && open.includes(keep) ? keep : open[Math.min(Math.max(i, 0), open.length - 1)];
-  render(hadFocus ? next : '');
-  if (wasActive) setActive(next); else persist();
+  if (wasActive) setActive(next); else { paint(); persist(); }
 }
 const closeTab = (id = state.active) => closeTabs([id]);
 
@@ -245,7 +156,7 @@ function inlineInput(inp, submit, finish) { // Enter = submit (errors stay inlin
   inp.oninput = () => showErr(null);
   inp.onblur = () => { if (!busy) end('blur'); };
   inp.onkeydown = async (e) => {
-    e.stopPropagation(); // typing must never reach the tab-strip / global shortcut handlers
+    e.stopPropagation(); // typing must never reach the global shortcut handlers
     if (e.key === 'Escape') { e.preventDefault(); end('esc'); return; }
     if (e.key !== 'Enter' || e.isComposing) return;
     e.preventDefault();
@@ -255,23 +166,6 @@ function inlineInput(inp, submit, finish) { // Enter = submit (errors stay inlin
     busy = true; inp.readOnly = true;
     try { await submit(v); end('ok'); } catch (err) { busy = false; inp.readOnly = false; showErr(inp, err.message || 'Failed'); inp.focus(); }
   };
-}
-
-function startRename(id) {
-  const t = strip.querySelector('.pb-tab' + sel(id)), nm = t?.querySelector('.nm');
-  if (!nm) return;
-  const inp = mk('input', 'rin'), old = nameOf(id);
-  t.classList.add('ren'); // a pinned (icon-only) tab widens while its name is edited
-  inp.value = old; inp.setAttribute('aria-label', 'Project name');
-  nm.replaceWith(inp); inp.focus(); inp.select();
-  inlineInput(inp, async (name) => {
-    if (name === old) return;
-    const j = await call('rename', id, { name }), m = j?.project ?? j, p = state.list.find((q) => q?.id === id);
-    if (p) p.name = typeof m?.name === 'string' && m.name ? m.name : name;
-  }, (how) => {
-    if (how === 'ok') render(id); // names changed: rebuild
-    else { t.classList.remove('ren'); inp.replaceWith(nm); if (how === 'esc') t.focus(); } // cancelled: put the label back in place (no rebuild, so a click on another tab still lands)
-  });
 }
 
 async function createProject(name) { // returns the new project's id
@@ -290,19 +184,17 @@ async function createProject(name) { // returns the new project's id
 }
 let creating = false;
 async function newProject() { // Step 1.4d-2: no name prompt; the server names it ("New Project", "New Project 2", ...) and seeds main.py
-  toggleMenu(false);
   if (creating) return;
   creating = true; showErr(null);
-  const add = document.getElementById('pb-add'); add.disabled = true;
   try {
     const id = await createProject('');
     window.dispatchEvent(new CustomEvent('qubit:open-file', { detail: { id, path: 'main.py' } })); // app.js opens main.py once the new project's tree is loaded
     activate(id);
-  } catch (e) { showErr(add, e.message || 'Could not create the project'); setTimeout(() => showErr(null), 5000); }
-  finally { creating = false; add.disabled = false; }
+  } catch (e) { showErr(chipEl, e.message || 'Could not create the project'); setTimeout(() => showErr(null), 5000); }
+  finally { creating = false; }
 }
 
-async function deleteProject(id) { // existing delete route, then drop its tab (+ activate a neighbour if it was the active one)
+async function deleteProject(id) { // existing delete route, then forget it (+ activate a neighbour if it was the active one)
   const i = open.indexOf(id), wasActive = id === state.active;
   await call('remove', id);
   disposeProjectUi(id, true);
@@ -313,50 +205,8 @@ async function deleteProject(id) { // existing delete route, then drop its tab (
   if (!open.length && state.list.length) open.push(state.list[0].id);
   let next = state.active;
   if (wasActive || !open.includes(next)) next = open[Math.max(0, Math.min(i, open.length - 1))];
-  render();
+  paint();
   if (next && next !== state.active) setActive(next); else persist();
-}
-
-function toggleMenu(force) {
-  menuOpen = force ?? !menuOpen;
-  menu.hidden = !menuOpen; menuBtn.setAttribute('aria-expanded', String(menuOpen));
-  if (menuOpen) { showErr(null); menuClose(); hoverHide(); renderMenu(); refreshSoon(() => { if (menuOpen && !menu.querySelector('.ask')) renderMenu(); }); }
-}
-function renderMenu(confirmId = '', err = '') {
-  menu.replaceChildren();
-  for (const [label, fn, off, tip] of [['New Project', newProject], ['Open Project…', () => openProjectDialog()], ['Reopen closed tab', reopenClosed, !validClosed().length, 'Ctrl+Shift+T']]) { // Step 1.4d-2 / 1.4e-2
-    const b = mk('button', 'pb-act', label); b.type = 'button'; b.disabled = !!off; if (tip) b.title = tip; b.onclick = () => { toggleMenu(false); fn(); }; menu.append(b);
-  }
-  menu.append(mk('hr', 'pb-sep'));
-  if (!state.list.length) menu.append(mk('div', 'pb-empty', 'No projects'));
-  for (const p of state.list) {
-    const row = mk('div', 'pb-row');
-    if (p.id === state.active) row.classList.add('on');
-    if (p.id === confirmId) { // in-UI confirm: no window.confirm (may be blocked in pywebview)
-      const yes = mk('button', 'pb-yes', 'Delete'), no = mk('button', 'pb-no', 'Cancel');
-      yes.type = no.type = 'button';
-      row.classList.add('ask');
-      row.append(mk('span', 'pb-q', `Delete “${p.name}” and all its files?`), yes, no);
-      if (err) row.append(mk('div', 'pb-rowerr', err));
-      no.onclick = () => renderMenu();
-      yes.onclick = async () => {
-        yes.disabled = no.disabled = true;
-        try { await deleteProject(p.id); renderMenu(); } catch (e) { renderMenu(p.id, e.message || 'Delete failed'); }
-      };
-      menu.append(row); yes.focus();
-      continue;
-    }
-    const b = mk('button', 'pb-open'), d = mk('button', 'pb-del', 'Delete');
-    b.type = d.type = 'button';
-    const cd = cdot(p); if (cd) b.append(cd);
-    b.append(mk('span', 'nm', p.name));
-    if (open.includes(p.id)) b.append(mk('span', 'pb-tag', 'open'));
-    b.title = p.name;
-    d.title = state.list.length < 2 ? 'The last project cannot be deleted' : `Delete ${p.name}`; d.disabled = state.list.length < 2;
-    b.onclick = () => { toggleMenu(false); activate(p.id); };
-    d.onclick = () => renderMenu(p.id);
-    row.append(b, d); menu.append(row);
-  }
 }
 
 const isRun = (x) => !!x && (x.status === 'running' || x.state === 'running' || x.running === true);
@@ -481,6 +331,46 @@ function openProjectDialog({ importNow = false } = {}) {
 }
 
 // ---- Window controls (frameless pywebview window). Hidden in a browser and with QUBIT_NATIVE_FRAME=1 (no JS bridge then) ----
+// Frameless window: 8 invisible resize handles (4 edges 6px, 4 corners 12px). WebView2 / pywebview give a frameless window no resize border, so the page
+// drags the edges itself: new bounds come from SCREEN coordinates and go through WindowApi.get_bounds() / set_bounds(). pywebview reports bounds in physical
+// pixels on a scaled display but pointer events are CSS px: k (1 or devicePixelRatio, whichever the reported width is closer to) converts the deltas.
+function initResize() {
+  const api = () => window.pywebview?.api, MIN = [900, 600], DIRS = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
+  if (document.getElementById('rz') || typeof api()?.get_bounds !== 'function' || typeof api()?.set_bounds !== 'function') return;
+  const box = mk('div'); box.id = 'rz'; box.setAttribute('aria-hidden', 'true');
+  for (const d of DIRS) { const el = mk('i', 'rz-' + d); el.dataset.d = d; box.append(el); }
+  document.body.append(box);
+  let st = null, want = null, raf = 0, busy = false;
+  const flush = async () => {
+    raf = 0; if (!want || busy) return;
+    const b = want; want = null; busy = true;
+    try { await api().set_bounds(b.x, b.y, b.w, b.h); } catch { /* window closing */ }
+    busy = false; if (want) raf = requestAnimationFrame(flush); // newest rect only: never a queue of stale ones
+  };
+  box.addEventListener('pointerdown', (e) => {
+    const d = e.target.dataset?.d;
+    if (!d || e.button !== 0) return;
+    e.preventDefault(); e.target.setPointerCapture(e.pointerId);
+    const me = st = { d, sx: e.screenX, sy: e.screenY, b: null, el: e.target, id: e.pointerId };
+    Promise.resolve(api().get_bounds()).then((b) => { if (st === me && b) me.b = b; }).catch(() => { st = null; });
+    document.body.classList.add('dragging');
+  });
+  box.addEventListener('pointermove', (e) => {
+    if (!st || e.pointerId !== st.id || !st.b) return;
+    const { d, b } = st, r = b.width / innerWidth, k = Math.abs(r - devicePixelRatio) < Math.abs(r - 1) ? devicePixelRatio : 1;
+    const dx = (e.screenX - st.sx) * k, dy = (e.screenY - st.sy) * k, minW = MIN[0] * k, minH = MIN[1] * k;
+    let { x, y, width: w, height: h } = b;
+    if (d.includes('e')) w = Math.max(minW, b.width + dx);
+    if (d.includes('s')) h = Math.max(minH, b.height + dy);
+    if (d.includes('w')) { w = Math.max(minW, b.width - dx); x = b.x + b.width - w; } // the opposite edge stays where it was, also when the minimum clamps
+    if (d.includes('n')) { h = Math.max(minH, b.height - dy); y = b.y + b.height - h; }
+    want = { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) };
+    raf ||= requestAnimationFrame(flush);
+  });
+  const end = (e) => { if (!st || e.pointerId !== st.id) return; try { st.el.releasePointerCapture(e.pointerId); } catch { /* already released */ } st = null; document.body.classList.remove('dragging'); };
+  box.addEventListener('pointerup', end); box.addEventListener('pointercancel', end);
+}
+
 function initWindowControls() {
   const wc = document.getElementById('wc');
   if (!wc || winInited) return;
@@ -490,12 +380,12 @@ function initWindowControls() {
   const sync = async () => {
     try {
       const m = !!(await api().is_maximized());
-      wc.toggleAttribute('data-max', m);
+      wc.toggleAttribute('data-max', m); document.documentElement.toggleAttribute('data-max', m); // html[data-max] hides the resize handles
       const l = m ? 'Restore' : 'Maximize'; mx.title = l; mx.setAttribute('aria-label', l);
     } catch { /* bridge gone (window closing) */ }
   };
-  const toggle = async () => { try { const m = !!(await api().toggle_maximize()); wc.toggleAttribute('data-max', m); sync(); } catch { /* ignore */ } };
-  const show = () => { if (!ready()) return; wc.hidden = false; sync(); };
+  const toggle = async () => { try { const m = !!(await api().toggle_maximize()); wc.toggleAttribute('data-max', m); document.documentElement.toggleAttribute('data-max', m); sync(); } catch { /* ignore */ } };
+  const show = () => { if (!ready()) return; wc.hidden = false; sync(); initResize(); };
   if (window.pywebview) show();
   addEventListener('pywebviewready', show);
   document.getElementById('wc-min').addEventListener('click', () => { try { api().minimize(); } catch { /* ignore */ } });
@@ -523,7 +413,6 @@ const colorOf = (p) => { // CSS colour for a project's label: a palette name -> 
   const c = typeof p?.color === 'string' ? p.color.trim().toLowerCase() : '';
   return COLORS.includes(c) ? `var(--pc-${c})` : /^#[0-9a-f]{3,8}$/.test(c) ? c : '';
 };
-function tint(el, p) { const c = colorOf(p); if (c) { el.style.setProperty('--pc', c); el.dataset.pc = ''; } else { el.style.removeProperty('--pc'); delete el.dataset.pc; } }
 function cdot(p) { const c = colorOf(p); if (!c) return null; const d = mk('i', 'cdot'); d.style.setProperty('--pc', c); return d; }
 function pinIcon(cls) { const s = mk('span', cls), v = document.createElementNS(SVGNS, 'svg'), p = document.createElementNS(SVGNS, 'path'); v.setAttribute('viewBox', '0 0 16 16'); v.setAttribute('aria-hidden', 'true'); p.setAttribute('d', 'M6.2 2h3.6l-.4 4.3L12 8.6V10H4V8.6l2.6-2.3zM8 10v4.5'); v.append(p); s.append(v); return s; }
 const dateOf = (v) => { // ISO string, epoch seconds or epoch milliseconds -> Date | null
@@ -531,11 +420,10 @@ const dateOf = (v) => { // ISO string, epoch seconds or epoch milliseconds -> Da
   const n = typeof v === 'string' && /^\d+(\.\d+)?$/.test(v) ? Number(v) : v, d = new Date(typeof n === 'number' ? (n < 1e12 ? n * 1000 : n) : n);
   return isNaN(d) ? null : d;
 };
-const fmtSize = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB` : `${(n / 1073741824).toFixed(2)} GB`;
 const normalize = () => { open = [...open.filter((id) => pinned.has(id)), ...open.filter((id) => !pinned.has(id))]; }; // pinned tabs are always the leftmost
 const validClosed = () => closed.filter((id) => projOf(id) && !open.includes(id));
-const tabOf = (id) => strip.querySelector('.pb-tab' + sel(id));
-const flash = (anchor, msg) => { showErr(anchor || menuBtn, msg); setTimeout(() => showErr(null), 5000); };
+const cardOf = (id) => lcGrid?.querySelector('.lc' + sel(id));
+const flash = (anchor, msg) => { showErr(anchor || chipEl, msg); setTimeout(() => showErr(null), 5000); };
 function refreshSoon(cb) { // non-blocking refresh of the cached project list (file counts, sizes, colours), at most every 10 s
   if (Date.now() - listAt < 10000) return;
   listAt = Date.now();
@@ -547,7 +435,7 @@ function togglePin(id) {
   if (pinned.has(id)) pinned.delete(id); else pinned.add(id);
   open = open.filter((x) => x !== id); // a newly pinned tab goes to the end of the pinned group, an unpinned one to its start
   open.splice(open.filter((x) => pinned.has(x)).length, 0, id);
-  render(strip.contains(document.activeElement) ? id : ''); persist();
+  paint(); persist();
 }
 function pushClosed(id) { // newest last, max MAX_CLOSED, deleted projects are never remembered
   if (!projOf(id)) return;
@@ -570,7 +458,7 @@ async function setColorLabel(id, c) { // c: palette name | null. Optimistic, rol
     if (!r.ok) throw new Error(errText(j, r));
     const m = j?.project ?? j, q = projOf(id);
     if (q && m && typeof m === 'object' && 'color' in m) q.color = m.color;
-  } catch (e) { const q = projOf(id); if (q) q.color = old; flash(tabOf(id), e.message || 'Could not save the colour'); }
+  } catch (e) { const q = projOf(id); if (q) q.color = old; flash(cardOf(id), e.message || 'Could not save the colour'); }
   paint();
 }
 let duping = false;
@@ -588,7 +476,7 @@ async function duplicate(id) {
     if (!nid) throw new Error('The project was duplicated, but the copy could not be found');
     if (!open.includes(nid)) open.splice(Math.max(0, open.indexOf(id)) + 1, 0, nid); // the copy opens right next to its source
     normalize(); activate(nid);
-  } catch (e) { flash(tabOf(id), e.message || 'Could not duplicate the project'); }
+  } catch (e) { flash(cardOf(id), e.message || 'Could not duplicate the project'); }
   finally { duping = false; }
 }
 const pwApi = () => window.pywebview?.api, pwHas = (n) => typeof pwApi()?.[n] === 'function';
@@ -606,9 +494,9 @@ async function exportZip(id) {
     let name = ''; try { name = m ? decodeURIComponent(m[1]) : ''; } catch { name = m ? m[1] : ''; }
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name || `${nameOf(id).replace(/[\\/:*?"<>|]+/g, '_')}.zip`;
     document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-  } catch (e) { flash(tabOf(id), e.message || 'Export failed'); }
+  } catch (e) { flash(cardOf(id), e.message || 'Export failed'); }
 }
-async function revealFolder(id) { try { await pwApi().reveal_project(id); } catch (e) { flash(tabOf(id), e?.message || 'Could not open the folder'); } }
+async function revealFolder(id) { try { await pwApi().reveal_project(id); } catch (e) { flash(cardOf(id), e?.message || 'Could not open the folder'); } }
 async function copyText(v) {
   try { await navigator.clipboard.writeText(v); return true; } catch { /* no clipboard permission: fall back to a hidden textarea */ }
   const ta = document.createElement('textarea'); ta.value = v; ta.setAttribute('readonly', ''); ta.className = 'sr'; document.body.append(ta); ta.select();
@@ -621,10 +509,10 @@ async function copyPath(id) {
     if (typeof v !== 'string' || !v) throw new Error('The project path is not available');
     if (!(await copyText(v))) throw new Error('Could not copy to the clipboard');
     toast('Path copied', 'ok');
-  } catch (e) { flash(tabOf(id), e?.message || 'Could not copy the path'); }
+  } catch (e) { flash(cardOf(id), e?.message || 'Could not copy the path'); }
 }
 
-// ---- context menu (tabs and the empty strip): .cm look from ctxmenu.js, own controller. Esc / outside click / window blur close it; arrows, Home/End move, Right opens Color, Left/Esc leaves it ----
+// ---- context menu (launcher cards and the empty title bar): .cm look from ctxmenu.js, own controller. Esc / outside click / window blur close it; arrows, Home/End move, Right opens Color, Left/Esc leaves it ----
 let cm = null, cmSub = null, cmAc = null, cmFrom = null;
 function menuClose(refocus) {
   const from = cmFrom;
@@ -668,7 +556,7 @@ function menuKey(e) {
   e.preventDefault(); e.stopPropagation();
 }
 function menuShow(x, y, items, from, kb) {
-  menuClose(); hoverHide(); toggleMenu(false); showErr(null);
+  menuClose(); showErr(null);
   const m = mk('div', 'cm pb-cm'), ac = new AbortController(), o = { signal: ac.signal };
   m.setAttribute('role', 'menu'); m.tabIndex = -1;
   for (const it of items) {
@@ -693,56 +581,26 @@ function menuShow(x, y, items, from, kb) {
   addEventListener('keydown', menuKey, { signal: ac.signal, capture: true });
   addEventListener('blur', () => menuClose(), o); addEventListener('resize', () => menuClose(), o);
 }
-function tabItems(id) {
-  const p = projOf(id), pin = pinned.has(id), rest = open.filter((x) => x !== id && !pinned.has(x)), right = open.slice(open.indexOf(id) + 1).filter((x) => !pinned.has(x)); // pinned tabs are skipped by Close Others / Close to the Right
+function projItems(p, card, main) { // right-click menu of a launcher card: everything the old tab menu offered that still applies
+  const id = p.id, pin = pinned.has(id), list = state.list;
   const items = [
-    { l: 'Rename', k: 'F2', run: () => startRename(id) },
-    { l: 'Duplicate', run: () => duplicate(id) },
-    { l: pin ? 'Unpin Tab' : 'Pin Tab', run: () => togglePin(id) },
-    { l: 'Color', sub: true, dot: colorOf(p), cur: typeof p?.color === 'string' ? p.color.toLowerCase() : '', pick: (c) => setColorLabel(id, c) },
-    { sep: 1 },
-    { l: 'Close', k: id === state.active ? 'Ctrl+Alt+W' : '', off: open.length < 2, run: () => closeTab(id) },
-    { l: 'Close Others', off: !rest.length, run: () => closeTabs(rest, id) },
-    { l: 'Close Tabs to the Right', off: !right.length, run: () => closeTabs(right, id) },
+    { l: 'Open', run: () => lcEnter(id) },
+    { l: 'Rename', run: () => lcRename(p, card, main) },
+    { l: 'Duplicate', run: () => lcDup(id) },
+    { l: pin ? 'Unpin' : 'Pin to top', run: () => { if (!open.includes(id)) { open.push(id); normalize(); } togglePin(id); if (lcOpen) lcDraw(); } },
+    { l: 'Color', sub: true, dot: colorOf(p), cur: typeof p?.color === 'string' ? p.color.toLowerCase() : '', pick: (c) => setColorLabel(id, c).then(() => { if (lcOpen) lcDraw(); }) },
     { sep: 1 },
   ];
   if (pwHas('reveal_project')) items.push({ l: 'Reveal Folder', run: () => revealFolder(id) });
   items.push({ l: 'Export as ZIP', run: () => exportZip(id) });
   if (pwHas('get_project_path') || typeof p?.path === 'string') items.push({ l: 'Copy Path', run: () => copyPath(id) }); // browser: only when the project list carries a path
+  items.push({ sep: 1 }, { l: 'Delete…', bad: 1, off: list.length < 2, run: () => lcDel(p, card) });
   return items;
 }
-const stripItems = () => [
+const barItems = () => [
   { l: 'New Project', k: 'Ctrl+Alt+T', run: newProject },
-  { l: 'Reopen closed tab', k: 'Ctrl+Shift+T', off: !validClosed().length, run: reopenClosed },
+  { l: 'Reopen closed project', k: 'Ctrl+Shift+T', off: !validClosed().length, run: reopenClosed },
 ];
-
-// ---- hover card: 500 ms after the pointer rests on a tab; reads state.list (cached), refreshes it in the background, never awaits anything ----
-let hv = { tab: null, timer: 0, el: null };
-function hoverHide() { clearTimeout(hv.timer); hv.timer = 0; hv.tab = null; hv.el?.remove(); hv.el = null; }
-function hoverFill(id) {
-  const el = hv.el, p = projOf(id);
-  if (!el) return;
-  const d = dateOf(p?.last_modified), kv = (k, v) => [mk('dt', '', k), mk('dd', '', v)], dl = mk('dl', 'hv-d');
-  dl.append(...kv('Files', Number.isInteger(p?.file_count) ? String(p.file_count) : '—'), ...kv('Size', Number.isFinite(p?.size_bytes) ? fmtSize(p.size_bytes) : '—'),
-    ...kv('Modified', d ? d.toLocaleString() : '—'), ...kv('Status', running.has(id) ? 'Running' : 'Idle'));
-  el.replaceChildren(mk('div', 'hv-n', nameOf(id)), dl);
-}
-function hoverPlace(tab) { const r = tab.getBoundingClientRect(); hv.el.style.left = Math.max(4, Math.min(r.left, innerWidth - hv.el.offsetWidth - 4)) + 'px'; hv.el.style.top = r.bottom + 4 + 'px'; }
-function hoverShow(tab) {
-  hv.timer = 0;
-  if (!tab.isConnected || cm || drag || cyc) return;
-  const id = tab.dataset.id, el = mk('div'); el.id = 'pb-hv'; el.setAttribute('role', 'tooltip'); hv.el = el;
-  document.body.append(el); hoverFill(id); hoverPlace(tab);
-  refreshSoon(() => { if (hv.el === el && tab.isConnected) { hoverFill(id); hoverPlace(tab); } });
-}
-function hoverIn(e) {
-  const t = e.target.closest('.pb-tab:not(.new)');
-  if (!t || t === hv.tab) return;
-  hoverHide();
-  if (drag || cm || t.querySelector('input')) return;
-  hv.tab = t; hv.timer = setTimeout(() => hoverShow(t), 500);
-}
-function hoverOut(e) { const t = e.target.closest('.pb-tab:not(.new)'); if (t && !(e.relatedTarget && t.contains(e.relatedTarget))) hoverHide(); }
 
 // ---- project switcher (Ctrl+Shift+A): every project, open or not ----
 let swEl = null;
@@ -757,7 +615,7 @@ function rank(name, q) { // -1 no match | 1 prefix | 2 every word is a substring
 function switcherOpen() {
   if (swEl) { swEl.close(); return; }
   if (document.querySelector('dialog[open]') || !state.list.length) return;
-  hoverHide(); menuClose(); toggleMenu(false);
+  menuClose();
   const d = swEl = mk('dialog', 'ovl'), q = mk('input'), list = mk('div', 'ovl-l');
   q.type = 'text'; q.placeholder = 'Switch to project…'; q.spellcheck = false; q.autocomplete = 'off'; q.setAttribute('role', 'combobox'); q.setAttribute('aria-expanded', 'true'); q.setAttribute('aria-controls', 'psw-list'); q.setAttribute('aria-label', 'Switch project');
   list.id = 'psw-list'; list.setAttribute('role', 'listbox'); list.setAttribute('aria-label', 'Projects'); d.setAttribute('aria-label', 'Switch project'); d.append(q, list);
@@ -803,7 +661,7 @@ let cyc = null;
 function cycEnd(commit) {
   const c = cyc; cyc = null;
   if (!c) return;
-  c.ac.abort(); strip.querySelector('.cyc')?.classList.remove('cyc');
+  c.ac.abort(); chipEl?.classList.remove('cyc'); syncChip();
   const id = c.ids[c.i];
   if (commit && id !== state.active && open.includes(id)) activate(id);
 }
@@ -816,13 +674,10 @@ function cycStep(dir) {
     addEventListener('keyup', (e) => { if (e.key === 'Control') cycEnd(true); }, { signal: ac.signal, capture: true });
     addEventListener('blur', () => cycEnd(false), { signal: ac.signal });
   }
-  hoverHide();
   cyc.i = (cyc.i + dir + cyc.ids.length) % cyc.ids.length;
-  strip.querySelector('.cyc')?.classList.remove('cyc');
-  const t = tabOf(cyc.ids[cyc.i]); t?.classList.add('cyc'); t?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  if (chipEl) { chipEl.classList.add('cyc'); chipEl.querySelector('.nm').textContent = nameOf(cyc.ids[cyc.i]); } // the target shows in the header chip while Ctrl is held
 }
 function shortcuts(e) { // capture phase: Monaco must not swallow these. Ctrl+Shift+T reopen | Ctrl+Shift+A switcher | Ctrl(+Shift)+Tab cycle
-  if (hv.el || hv.timer) hoverHide();
   if (e.isComposing || e.altKey || e.getModifierState?.('AltGraph')) return;
   if (cyc && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cycEnd(false); return; }
   if (e.target?.closest?.('.rin, .imp-in')) return; // editing a name / a path: leave the keys alone
@@ -834,18 +689,19 @@ function shortcuts(e) { // capture phase: Monaco must not swallow these. Ctrl+Sh
 }
 
 // ---- Step 1.4f: Project Launcher. Replaces the project tab strip: the app starts on a full-window project screen (open / create / import / rename / colour / duplicate / delete); choosing a project enters its workspace. One project is shown at a time;
-// the header only carries a chip with the current project (click = back to the launcher). The tab internals above stay (parked editor state, run polling, pinned/closed bookkeeping) but their strip is hidden by CSS. Names only via textContent (mk). ----
+// the header only carries a chip with the current project (click = back to the launcher). Bookkeeping above (open / pinned / closed / MRU lists, run polling) feeds the launcher and the shortcuts. Names only via textContent (mk). ----
 let chipEl = null, lcEl = null, lcGrid = null, lcQ = null, lcCount = null, lcOpen = false, lcEntered = false, lcWant = false, lcQuery = '';
 function syncChip() {
   if (!chipEl) return;
   const p = projOf(state.active), dot = chipEl.querySelector('.cdot'), c = colorOf(p);
-  chipEl.querySelector('.nm').textContent = lcOpen ? 'Projects' : p?.name || state.active || 'Projects';
+  chipEl.querySelector('.nm').textContent = cyc ? nameOf(cyc.ids[cyc.i]) : lcOpen ? 'Projects' : p?.name || state.active || 'Projects';
+  chipEl.toggleAttribute('data-run', [...running].some((id) => id !== state.active)); // another project is running in the background
   if (c && !lcOpen) dot.style.setProperty('--pc', c); else dot.style.removeProperty('--pc');
   chipEl.setAttribute('aria-expanded', String(lcOpen));
 }
 function showLauncher() {
   if (!lcEl || lcOpen) return;
-  lcOpen = true; lcEl.hidden = false; hoverHide(); menuClose(); showErr(null);
+  lcOpen = true; lcEl.hidden = false; menuClose(); showErr(null);
   const m = document.getElementById('main'); if (m) m.inert = true; // nothing behind the launcher can take keystrokes
   if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   lcQuery = ''; lcQ.value = ''; lcDraw(); syncChip(); lcQ.focus();
@@ -898,6 +754,9 @@ function lcCard(p) {
   main.type = 'button'; main.title = p.name; card.dataset.id = p.id;
   if (p.id === state.active) card.classList.add('cur');
   top.append(dot, mk('span', 'nm', p.name));
+  if (pinned.has(p.id)) top.append(pinIcon('pinic'));
+  top.append(mk('span', 'lc-run', 'Running')); // shown while data-run is set (paint() keeps it fresh)
+  card.toggleAttribute('data-run', running.has(p.id));
   if (p.id === state.active) top.append(mk('span', 'lc-tag', lcEntered ? 'Current' : 'Last opened'));
   main.append(top, mk('span', 'lc-meta', metaLine(p) || p.id));
   main.onclick = () => lcEnter(p.id);
@@ -907,12 +766,19 @@ function lcCard(p) {
     if (off) b.title = 'The last project cannot be deleted';
     b.onclick = fn; acts.append(b);
   }
-  card.append(main, acts); return card;
+  card.append(main, acts);
+  card.addEventListener('contextmenu', (e) => { // right-click anywhere on the card (the old tab menu: pin, colour, export, reveal, copy path ...)
+    if (e.target.closest('input')) return; // the rename field keeps the native cut / copy / paste menu
+    e.preventDefault();
+    const kb = e.button !== 2, r = card.getBoundingClientRect();
+    menuShow(kb ? r.left + 16 : e.clientX, kb ? r.bottom - 8 : e.clientY, projItems(p, card, main), main, kb);
+  });
+  return card;
 }
 function lcDraw() {
   const t = lcQuery.trim().toLowerCase();
   const hit = state.list.filter((p) => p && (!t || String(p.name).toLowerCase().includes(t) || String(p.id).toLowerCase().includes(t)));
-  const list = [...hit.filter((p) => p.id === state.active), ...hit.filter((p) => p.id !== state.active)]; // the current / last opened project first
+  const list = [...hit.filter((p) => p.id === state.active), ...hit.filter((p) => p.id !== state.active && pinned.has(p.id)), ...hit.filter((p) => p.id !== state.active && !pinned.has(p.id))]; // the current / last opened project first, then the pinned ones
   lcGrid.replaceChildren(...list.map(lcCard));
   if (!list.length) lcGrid.append(mk('div', 'lc-none', state.list.length ? 'No project matches your search' : 'No projects yet. Create one to get started.'));
   lcCount.textContent = state.list.length ? `${list.length} of ${state.list.length} project${state.list.length === 1 ? '' : 's'}` : '';
@@ -939,18 +805,13 @@ function lcBuild() {
 export async function initProjectBar() { // call once, after loadProjects(). Never throws.
   try {
     initWindowControls(); // independent of projects: also runs on a legacy server
-    bar = document.getElementById('top'); app = document.getElementById('app');
+    bar = document.getElementById('top'); app = document.getElementById('app'); errBox = document.getElementById('pb-err');
     if (!bar || !app || inited) return;
-    strip = document.getElementById('pb-tabs'); wrapEl = document.getElementById('pb-wrap'); navL = document.getElementById('pb-l'); navR = document.getElementById('pb-r');
-    menu = document.getElementById('pb-menu'); menuBtn = document.getElementById('pb-all'); errBox = document.getElementById('pb-err');
-    const add = document.getElementById('pb-add');
-    if (!state.list.length) { for (const e of [wrapEl, add, menuBtn, document.getElementById('pb-cur')]) if (e) e.hidden = true; return; } // legacy server without projects: title row without tabs
+    if (!state.list.length) { for (const id of ['pb-cur', 'wl-open', 'wl-import']) { const e = document.getElementById(id); if (e) e.hidden = true; } return; } // legacy server without projects: no project buttons
     inited = true;
-    const box = document.getElementById('wl-box'); // welcome screen buttons (Step 1.4d-2)
-    if (box) { // welcome screen: only "Open Project" (the import button lives inside that modal)
-      document.getElementById('wl-open').onclick = () => openProjectDialog();
-      box.hidden = false;
-    }
+    const wo = document.getElementById('wl-open'), wi = document.getElementById('wl-import'); // welcome screen buttons (New File is wired in welcome.js)
+    if (wo) wo.onclick = () => openProjectDialog();
+    if (wi) wi.onclick = () => openProjectDialog({ importNow: true });
     let saved = null;
     try { const r = await api('/api/projects/state'); if (r.ok) saved = await r.json(); } catch { /* fall back to the active project only */ }
     const ids = new Set(state.list.map((p) => p?.id));
@@ -958,74 +819,35 @@ export async function initProjectBar() { // call once, after loadProjects(). Nev
     if (ids.has(state.active) && !open.includes(state.active)) open.push(state.active);
     if (!open.length) open.push(state.list[0].id);
     const pin = new Set(Array.isArray(saved?.pinned) ? saved.pinned : []);
-    pinned = new Set(open.filter((id) => pin.has(id))); normalize(); // pinned tabs first
+    pinned = new Set(open.filter((id) => pin.has(id))); normalize(); // pinned first
     closed = (Array.isArray(saved?.closed_stack) ? saved.closed_stack : []).filter((id, i, a) => typeof id === 'string' && ids.has(id) && !open.includes(id) && a.indexOf(id) === i).slice(-MAX_CLOSED);
     if (!ids.has(state.active)) setActive(open[0]); // e.g. the remembered "default" no longer exists
     mru = [state.active];
 
-    strip.addEventListener('click', (e) => {
-      if (swallowClick) { e.stopPropagation(); return; }
-      const t = e.target.closest('.pb-tab:not(.new)');
-      if (!t) return;
-      if (e.target.closest('.x')) closeTab(t.dataset.id); else activate(t.dataset.id);
-    });
-    strip.addEventListener('pointerdown', dragDown);
-    strip.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); }); // no middle-click autoscroll cursor
-    strip.addEventListener('auxclick', (e) => { const t = e.button === 1 && e.target.closest('.pb-tab:not(.new)'); if (t) { e.preventDefault(); if (!pinned.has(t.dataset.id)) closeTab(t.dataset.id); } }); // same rules as ×: the last tab stays, pinned tabs have no ×
-    strip.addEventListener('scroll', navUpdate, { passive: true });
-    wrapEl.addEventListener('wheel', (e) => { // wheel scrolls the strip sideways while it overflows
-      if (strip.scrollWidth <= strip.clientWidth + 1) return;
-      const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-      if (!d) return;
-      e.preventDefault(); strip.scrollLeft += e.deltaMode === 1 ? d * 32 : d;
-    }, { passive: false });
-    navL.addEventListener('click', () => strip.scrollBy({ left: -Math.max(120, strip.clientWidth * 0.6), behavior: 'smooth' }));
-    navR.addEventListener('click', () => strip.scrollBy({ left: Math.max(120, strip.clientWidth * 0.6), behavior: 'smooth' }));
-    if (typeof ResizeObserver === 'function') new ResizeObserver(navUpdate).observe(strip); else addEventListener('resize', navUpdate);
-    strip.addEventListener('dblclick', (e) => { const t = e.target.closest('.pb-tab:not(.new)'); if (t && !e.target.closest('.x')) startRename(t.dataset.id); });
-    strip.addEventListener('keydown', (e) => {
-      const t = e.target.closest?.('.pb-tab:not(.new)');
-      if (!t || e.target !== t) return;
-      const sib = { ArrowLeft: t.previousElementSibling, ArrowRight: t.nextElementSibling }[e.key];
-      if (e.key === 'F2') { e.preventDefault(); startRename(t.dataset.id); }
-      else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(t.dataset.id); }
-      else if (sib?.classList.contains('pb-tab')) { e.preventDefault(); sib.focus(); }
-    });
-    add.addEventListener('click', newProject);
-    menuBtn.addEventListener('click', () => toggleMenu());
-    menu.addEventListener('keydown', (e) => { if (e.key === 'Escape') { toggleMenu(false); menuBtn.focus(); } });
-    document.addEventListener('pointerdown', (e) => { if (menuOpen && !menu.contains(e.target) && !menuBtn.contains(e.target)) toggleMenu(false); }, true);
     addEventListener('qubit:project', (e) => {
       const id = e.detail?.id;
       if (!id) return;
       if (!open.includes(id)) open.push(id);
       mru = [id, ...mru.filter((x) => x !== id)];
       if (lcOpen && lcWant) hideLauncher(); // a project was created / imported / duplicated from the launcher: enter it
-      if (sameTabs()) paint(); else render();
-      reveal(id); persist();
+      paint(); persist();
     });
     addEventListener('keydown', (e) => { // Ctrl+Alt+T / Ctrl+Alt+W: capture phase (Monaco must not swallow them); not used by app.js (its Alt shortcuts require no Ctrl)
       if (!e.ctrlKey || !e.altKey || e.shiftKey || e.metaKey || e.isComposing || e.getModifierState?.('AltGraph') || document.querySelector('dialog[open]')) return;
       const k = e.key.toLowerCase(), go = e.code === 'KeyT' || k === 't' ? newProject : e.code === 'KeyW' || k === 'w' ? () => closeTab() : null;
       if (go) { e.preventDefault(); e.stopPropagation(); go(); }
     }, true);
-    // ---- Step 1.4e-2 wiring: context menu, hover card, shortcuts ----
-    bar.addEventListener('contextmenu', (e) => {
-      if (e.target.closest('input')) return; // the rename field keeps the native cut/copy/paste menu
-      const t = e.target.closest('.pb-tab:not(.new)');
-      if (!t && !e.target.closest('.tb-drag, #pb-wrap')) return;
+    bar.addEventListener('contextmenu', (e) => { // empty title bar: New Project / Reopen closed project (a launcher card has its own menu)
+      if (e.target.closest('input') || !e.target.closest('.tb-drag, .brand')) return;
       e.preventDefault();
-      const kb = e.button !== 2, r = (t || e.target).getBoundingClientRect(); // keyboard (ContextMenu key / Shift+F10; Chromium sends button -1): anchor to the tab and focus its first item
-      menuShow(kb ? r.left : e.clientX, kb ? r.bottom : e.clientY, t ? tabItems(t.dataset.id) : stripItems(), t, kb);
+      const kb = e.button !== 2, r = e.target.getBoundingClientRect(); // keyboard (ContextMenu key / Shift+F10; Chromium sends button -1): anchor to the element and focus the first item
+      menuShow(kb ? r.left : e.clientX, kb ? r.bottom : e.clientY, barItems(), null, kb);
     });
-    strip.addEventListener('mouseover', hoverIn); strip.addEventListener('mouseout', hoverOut); strip.addEventListener('scroll', hoverHide, { passive: true });
-    document.addEventListener('pointerdown', hoverHide, true);
     addEventListener('keydown', shortcuts, true);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) pollRuns(); });
     setInterval(pollRuns, POLL_MS);
 
-    render(); reveal(state.active); pollRuns();
-    chipEl = document.getElementById('pb-cur'); lcBuild(); showLauncher(); // Step 1.4f: every start begins on the project launcher
+    chipEl = document.getElementById('pb-cur'); lcBuild(); showLauncher(); paint(); pollRuns(); // Step 1.4f: every start begins on the project launcher
     if (JSON.stringify([saved?.open, saved?.active ?? null, saved?.pinned, saved?.closed_stack]) !== JSON.stringify([open, state.active || null, open.filter((id) => pinned.has(id)), closed])) persist(); // normalise what the server remembers
   } catch (e) { console.warn('Qubit: project bar failed to start:', e); }
 }
