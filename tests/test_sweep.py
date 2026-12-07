@@ -401,3 +401,132 @@ def test_replay_fn_funding_reaches_verify_cost_and_delay_stress(store):
     assert vb.tests["cost_stress"].sharpe[0] == pytest.approx(vb.info["sharpe"], rel=1e-9) and va.tests["cost_stress"].sharpe[0] == pytest.approx(va.info["sharpe"], rel=1e-9)
     assert vb.tests["cost_stress"].sharpe[1] != vb.tests["cost_stress"].sharpe[0]  # the stress itself still moves
     assert qb.verify(b.path, tests=["robust"], n_random=50, n_mc=50).info["funding"] is True  # a bare store folder knows from meta.json (no replay there)
+
+
+# ---------------- Q3b-1b: liquidation in the sweep ----------------
+
+def test_sweep_ids_with_liquidation_none_unchanged_and_sensitive(store):
+    """liquidation=None = the golden ids of test_sweep_ids_without_funding_unchanged (same kernel text); True / a dict change the id; same call = same id (loaded)."""
+    g = {"fast": [3, 4], "slow": [12, 16]}
+    a = qb.sweep(sma_x, _int_arrays(), g, liquidation=None, name="g1")
+    assert a.meta["id"] == "7ec9bae011d9" and "liquidation" not in a.meta and "notes" not in a.meta
+    b = qb.sweep(sma_x, _int_arrays(), g, risk={"sl_pct": [None, 0.02]}, leverage=2.0, sizing="fixed", liquidation=None, name="g2")
+    assert b.meta["id"] == "6b2fd7f4d9dc" and "liquidation" not in b.meta
+    c = qb.sweep(sma_x, _int_arrays(), g, liquidation=True, name="liq")
+    assert c.meta["id"] != a.meta["id"] and c.meta["liquidation"] == {"mmr": 0.005, "fee_bps": 0.0} and "notes" not in c.meta
+    for same in (True, {"mmr": 0.005, "fee_bps": 0}, {}):  # True = the defaults; keys are optional
+        assert qb.sweep(sma_x, _int_arrays(), g, liquidation=same, name="liq-again").path == c.path
+    ids = {qb.sweep(sma_x, _int_arrays(), g, liquidation={"mmr": 0.01}, name="m").meta["id"], qb.sweep(sma_x, _int_arrays(), g, liquidation={"fee_bps": 5}, name="f").meta["id"], c.meta["id"], a.meta["id"]}
+    assert len(ids) == 4
+
+
+@pytest.mark.parametrize("bad", [{"mmr": -0.001}, {"mmr": 0.5}, {"mmr": float("nan")}, {"fee_bps": -1}, {"fee_bps": float("inf")}, {"foo": 1}, {"mmr": 0.005, "fee": 0}, "yes", False, 1])
+def test_liquidation_invalid_raises(store, bad):
+    with pytest.raises(ValueError, match="liquidation"):
+        qb.sweep(sma_x, DF, {"fast": [3], "slow": [12]}, liquidation=bad, bench=True)
+
+
+def test_liquidation_valid_edges_accepted(store):
+    for ok in ({"mmr": 0}, {"mmr": 0.499}, {"fee_bps": 0}, {"mmr": 0.01, "fee_bps": 7.5}):
+        assert qb.sweep(sma_x, DF, {"fast": [3], "slow": [12]}, liquidation=ok, bench=True)["variants"] == 1
+
+
+def test_sweep_with_liquidation_resume(store, monkeypatch):
+    kw = dict(grid=GRID, risk={"sl_pct": [None, 0.03]}, leverage=20.0, liquidation={"mmr": 0.01, "fee_bps": 2}, name="lres")
+    ref = qb.sweep(sma_x, DF, **kw)
+    clean = pl.read_parquet(ref.path / "variants.parquet")
+    plain = qb.sweep(sma_x, DF, grid=GRID, risk={"sl_pct": [None, 0.03]}, leverage=20.0, name="lres-off")  # same grid without the model
+    # at leverage 20 total_return is identical with/without the model (bankrupt variants sit at -1.0), but sharpe differs, so compare that
+    assert not np.allclose(clean["sharpe"].to_numpy(), pl.read_parquet(plain.path / "variants.parquet")["sharpe"].to_numpy(), equal_nan=True)  # the model changed the numbers
+    import shutil
+    shutil.rmtree(ref.path)
+    real, calls, seen = engine.make_chunk, [0], []
+
+    def flaky(f, k):
+        run = real(f, k)
+
+        def go(*a, **kk):
+            calls[0] += 1
+            seen.append(kk)
+            if calls[0] == 2 + 3:  # 2 timing probes + chunks 0 and 1 are saved, the 5th call is "Stop"
+                raise KeyboardInterrupt
+            return run(*a, **kk)
+        return go
+    monkeypatch.setattr(sw_mod.engine, "make_chunk", flaky)
+    with pytest.raises(KeyboardInterrupt, match="chunks saved"):
+        qb.sweep(sma_x, DF, **kw)
+    assert json.loads((ref.path / "chunks.json").read_text("utf-8"))["done"] == [0, 1]
+    assert all(kk == {"liq": True, "mmr": 0.01, "liq_fee_bps": 2.0} for kk in seen)  # every chunk call carries the model
+    monkeypatch.setattr(sw_mod.engine, "make_chunk", real)
+    again = qb.sweep(sma_x, DF, **kw)
+    assert again.path == ref.path and pl.read_parquet(again.path / "variants.parquet").equals(clean) and again.meta["liquidation"] == {"mmr": 0.01, "fee_bps": 2.0}
+    R = np.load(again.path / "returns.npy")
+    assert all(np.allclose(R[i], again.replay_fn(i)["daily"], atol=1e-6) for i in (0, 25, 59))  # stored returns == replay with the model
+
+
+def test_liquidation_off_passes_no_engine_keywords(store, monkeypatch):
+    """liquidation=None calls the chunk runner exactly as before (no extra keywords)."""
+    real, seen = engine.make_chunk, []
+    monkeypatch.setattr(sw_mod.engine, "make_chunk", lambda f, k: (lambda run: (lambda *a, **kk: (seen.append(kk), run(*a, **kk))[1]))(real(f, k)))
+    qb.sweep(sma_x, DF, {"fast": [3, 4], "slow": [12, 16]}, name="off")
+    assert seen and all(kk == {} for kk in seen)
+
+
+def test_replay_with_liquidation_reports_nliq_and_matches_engine(store):
+    sw = qb.sweep(sma_x, DF, GRID, leverage=40.0, liquidation=True, name="rl")
+    nl = [sw.replay_fn(i)["nliq"] for i in range(sw.meta["variants"])]
+    assert max(nl) > 0, "leverage 40 on a 375-day series should liquidate somewhere"
+    i = int(np.argmax(nl))
+    row, bt = sw._row(i), sw.replay(id=i)
+    r = engine.simulate(sma_x.py_func if jit.HAVE else sma_x, 2, engine.arrays(DF), [float(row["fast"]), float(row["slow"])], (0, 0, 0, 0), delay=1, bps=5.0, lev=40.0, liq=True, mmr=0.005, liq_fee_bps=0.0)
+    assert r["nliq"] == nl[i] > 0 and bt.costs["liquidations"] == r["nliq"]
+    assert any(n.startswith(f"{r['nliq']} liquidation") for n in bt.notes)
+    assert np.allclose(bt.returns["ret"].to_numpy(), r["ret"], atol=1e-12, rtol=0) and bt.trades.height == len(r["trades"])
+    assert row["total_return"] == pytest.approx(r["metrics"]["total_return"], rel=1e-9) and bt.params["engine_metrics"]["total_return"] == pytest.approx(row["total_return"], rel=1e-9)
+    if 0 in nl:  # a variant without a liquidation: no note, count 0
+        b0 = sw.replay(id=nl.index(0))
+        assert b0.costs["liquidations"] == 0 and not any("liquidation" in n for n in b0.notes)
+    # sweep_load reproduces the model from meta.json (nothing to pass)
+    ld = qb.sweep_load("rl", sma_x, DF)
+    assert ld.replay_fn(i)["nliq"] == nl[i] and ld.replay(id=i).costs["liquidations"] == nl[i]
+    # a sweep without the model has no such key / note, and its replay is the old one
+    off = qb.sweep(sma_x, DF, GRID, name="rl-off")
+    assert "liquidations" not in off.replay(id=0).costs and off.replay_fn(0)["nliq"] == 0 and not any("liquidation" in n for n in off.replay(id=0).notes)
+
+
+def test_leverage_without_liquidation_note(store, monkeypatch):
+    shown = []
+    real_show = qb.show
+    monkeypatch.setattr(qb, "show", lambda rows, *a, **k: (shown.append(rows) if isinstance(rows, dict) else None, real_show(rows, *a, **k))[1])
+    g, msg = {"fast": [3, 4], "slow": [12, 16]}, "leverage 3 without liquidation model: losses are not capped at the margin"
+    a = qb.sweep(sma_x, DF, g, leverage=3.0, name="lev3")  # no raise
+    assert a.meta["notes"] == [msg] and any(r.get("Note") == msg for r in shown)
+    assert qb.sweep_load("lev3").meta["notes"] == [msg]
+    shown.clear()
+    b = qb.sweep(sma_x, DF, g, leverage=3.0, liquidation=True, name="lev3-liq")
+    assert "notes" not in b.meta and not any("Note" in r for r in shown) and any("Liquidation" in r for r in shown)
+    shown.clear()
+    c = qb.sweep(sma_x, DF, g, name="lev1")  # leverage 1: nothing to warn about
+    assert "notes" not in c.meta and not any("Note" in r or "Liquidation" in r for r in shown)
+
+
+def test_liquidation_nojit_equals_numba(store, tmp_path):
+    """QB_NOJIT=1 (plain Python engine, in a subprocess) == this process (numba when installed) on a small grid with liquidations."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    kernel = ("@jit.njit\ndef sma_x(o, h, l, c, v, ts, fast, slow):\n    f, s = nb.sma(c, fast), nb.sma(c, slow)\n    out = np.zeros(len(c))\n    for i in range(len(c)):\n"
+              "        if f[i] == f[i] and s[i] == s[i]:\n            out[i] = 1.0 if f[i] > s[i] else -1.0\n    return out\n")
+    call = ("sw = qb.sweep(sma_x, make(600, 3, step_ms=6 * 3_600_000), {'fast': [3, 5], 'slow': [12, 20]}, risk={'sl_pct': [None, 0.03]}, leverage=30.0, liquidation={'mmr': 0.01, 'fee_bps': 2}, returns='none')\n")
+    script = f"import json, sys\nimport numpy as np\nsys.path.insert(0, {str(Path(__file__).parent)!r})\nfrom bars import make\nimport qb\nfrom qb import jit, nb\n\n{kernel}\n{call}sys.stdout.write('\\n@@' + json.dumps(sw.table.collect().to_dicts()) + '\\n')\n"
+    env = {**os.environ, "QB_NOJIT": "1", "QB_SWEEP_DIR": str(tmp_path / "nojit"), "QB_SWEEP_CHUNK": "10"}
+    out = subprocess.run([sys.executable, "-c", script], env=env, cwd=str(Path(__file__).parent.parent), capture_output=True, text=True, timeout=600)
+    assert out.returncode == 0, out.stderr[-2000:]
+    py = json.loads(out.stdout.rsplit("@@", 1)[1])
+    here = qb.sweep(sma_x, make(600, 3, step_ms=6 * 3_600_000), {"fast": [3, 5], "slow": [12, 20]}, risk={"sl_pct": [None, 0.03]}, leverage=30.0, liquidation={"mmr": 0.01, "fee_bps": 2}, returns="none").table.collect().to_dicts()
+    assert len(py) == len(here) == 8
+    for a, b in zip(py, here):
+        assert a.keys() == b.keys()
+        for k in a:
+            assert a[k] == b[k] if a[k] is None or isinstance(a[k], bool) else a[k] == pytest.approx(b[k], rel=1e-9, abs=1e-12), k

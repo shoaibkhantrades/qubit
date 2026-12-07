@@ -211,6 +211,27 @@ def _funding(funding, ts):
     return fr, {"rows": len(fts), "first_ts": int(fts[0]), "last_ts": int(fts[-1]), "hash": hx.hexdigest()[:16]}, ign
 
 
+def _liq(liquidation):
+    """liquidation = None | True | {"mmr": 0.005, "fee_bps": 0} (keys optional) -> None or {"mmr": float, "fee_bps": float} (the form that enters the id and meta.json)."""
+    if liquidation is None:
+        return None
+    d = {"mmr": 0.005, "fee_bps": 0.0}
+    if liquidation is not True:
+        if not isinstance(liquidation, dict):
+            raise ValueError('liquidation must be None, True or a dict {"mmr": 0.005, "fee_bps": 0}')
+        if set(liquidation) - set(d):
+            raise ValueError(f"liquidation keys: mmr, fee_bps (got {sorted(liquidation, key=str)})")
+        d.update({k: float(v) for k, v in liquidation.items()})
+    if not (0 <= d["mmr"] < 0.5) or not (d["fee_bps"] >= 0 and math.isfinite(d["fee_bps"])):  # NaN fails both
+        raise ValueError(f"liquidation: need 0 <= mmr < 0.5 and fee_bps >= 0 (finite), got mmr={d['mmr']}, fee_bps={d['fee_bps']}")
+    return d
+
+
+def _lkw(lq) -> dict:
+    """engine keywords (make_chunk run / simulate) of a validated liquidation dict; nothing when off, so the old call is unchanged."""
+    return {} if lq is None else {"liq": True, "mmr": lq["mmr"], "liq_fee_bps": lq["fee_bps"]}
+
+
 def _t(s):
     s = int(max(s, 0))
     return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
@@ -229,13 +250,15 @@ def _finite(frame):
 # ---------------- the driver ----------------
 
 def sweep(strat, data, grid=None, space=None, n=None, where=None, risk=None, cost=None, delay=1, sizing="compound", leverage=1.0, name=None, returns="auto", metric="sharpe",
-          max_variants=5_000_000, seed=0, bench=False, funding=None):
+          max_variants=5_000_000, seed=0, bench=False, funding=None, liquidation=None):
     """Run (or resume) a parameter sweep and return a SweepResult. strat = @qb.kernel f(o,h,l,c,v,ts,p0,...) -> target position array (see docs "Sweep engine");
     data = polars klines frame (qb.load) or arrays (o,h,l,c,v,ts); grid = {param: values} cartesian, or space = {param: (lo, hi, "int"|"float") | [values]} + n random variants
     (seeded; n= also samples a grid); where = vectorised constraint lambda p: p["fast"] < p["slow"]; risk = {"sl_pct": [None, 0.01], "tp_pct", "trail_pct", "max_hold"}
     (None = off; a scalar = fixed). returns = "auto" | "all" | "top" | "none" (which variants keep daily returns). bench=True: time the engine only, nothing is stored.
     funding = frame ts + funding_rate (qb.load(sym, kind="funding"), sorted, finite) -> perpetual funding is paid by the position (longs pay a positive rate; convention in docs
-    "Sweep engine"), part of the sweep id and of the replay (sweep_load needs the same frame); None = no funding (ids and numbers exactly as before)."""
+    "Sweep engine"), part of the sweep id and of the replay (sweep_load needs the same frame); None = no funding (ids and numbers exactly as before).
+    liquidation = None | True | {"mmr": 0.005, "fee_bps": 0}: engine isolated-margin liquidation (True = defaults; docs "Sweep engine" > Liquidation); part of the sweep id and of meta.json ONLY when
+    given (None = ids and numbers exactly as before; leverage > 1 then only gets a note: losses are not capped at the margin)."""
     import qb
     cost = {"fee_bps": 4, "slippage_bps": 1, **(cost or {})}
     if set(cost) - {"fee_bps", "slippage_bps"}:
@@ -263,6 +286,7 @@ def sweep(strat, data, grid=None, space=None, n=None, where=None, risk=None, cos
     names = [d["name"] for d in dims]
     if len(set(names)) != len(names):
         raise ValueError(f"kernel parameter names must not be risk names {RISK}")
+    lq = _liq(liquidation)
     arr, fp = _data(data)
     o, h, l, c, v, ts = arr
     fr, ffp, fign = (None, None, 0) if funding is None else _funding(funding, ts)
@@ -276,9 +300,9 @@ def sweep(strat, data, grid=None, space=None, n=None, where=None, risk=None, cos
         elif k in rconst:
             Rk[:, j] = rconst[k]
     sid = _h({"k": _src(f), "p": [d["spec"] for d in dims], "n": n, "w": _src(where) if where is not None else None, "r": rconst, "c": cost, "d": int(delay), "s": sizing, "l": lev, "data": fp,
-              "v": engine.VERSION, "seed": seed, "ret": returns, "m": metric, **({} if ffp is None else {"f": ffp})})[:12]  # no funding: the id is what it was before funding existed
+              "v": engine.VERSION, "seed": seed, "ret": returns, "m": metric, **({} if ffp is None else {"f": ffp}), **({} if lq is None else {"q": lq})})[:12]  # no funding / liquidation: the id is what it was before they existed
     path = Path(tempfile.mkdtemp(prefix="qb-bench-")) if bench else sweep_dir() / sid
-    ctx = {"f": strat, "k": len(kparams), "arr": arr, "fr": fr}
+    ctx = {"f": strat, "k": len(kparams), "arr": arr, "fr": fr, "liq": lq}
     if (path / "meta.json").exists() and json.loads((path / "meta.json").read_text("utf-8")).get("finished"):
         print(f"sweep {sid}: already complete, loaded from {path}")
         return SweepResult(path, json.loads((path / "meta.json").read_text("utf-8")), ctx)
@@ -295,8 +319,11 @@ def sweep(strat, data, grid=None, space=None, n=None, where=None, risk=None, cos
     one = np.zeros((1, 1), np.float32)
     frx = np.zeros(1) if fr is None else fr  # length != bars = no funding (engine._sim)
     ftxt = None if ffp is None else f"{ffp['rows']:,} events ({fign:,} outside the bars ignored)"
-    call = lambda ix, M, R=None: run(o, h, l, c, v, ts, day0, nd, P[ix], Rk[ix], int(delay), bps, lev, fixed, R is not None, M, one if R is None else R, frx)
-    card({"Status": "compiling kernels (first run only, cached afterwards)", "Variants": f"{nv:,}", **({} if ftxt is None else {"Funding": ftxt})}, 0.0)
+    lkw = _lkw(lq)
+    call = lambda ix, M, R=None: run(o, h, l, c, v, ts, day0, nd, P[ix], Rk[ix], int(delay), bps, lev, fixed, R is not None, M, one if R is None else R, frx, **lkw)
+    lnote = f"leverage {lev:g} without liquidation model: losses are not capped at the margin" if lev > 1 and lq is None else None
+    xrow = {**({} if ftxt is None else {"Funding": ftxt}), **({} if lq is None else {"Liquidation": f"isolated margin, mmr {lq['mmr']:g}, fee {lq['fee_bps']:g} bps"}), **({} if lnote is None else {"Note": lnote})}
+    card({"Status": "compiling kernels (first run only, cached afterwards)", "Variants": f"{nv:,}", **xrow}, 0.0)
     probe = np.linspace(0, nv - 1, min(200, nv)).astype(np.int64)
     call(probe, np.zeros((len(probe), 13)))  # compile
     t0 = time.perf_counter()
@@ -348,7 +375,7 @@ def sweep(strat, data, grid=None, space=None, n=None, where=None, risk=None, cos
     def progress(stage, final=False):
         el = time.perf_counter() - t_run
         sp = (ndone - v0) / el if el > 0 and ndone > v0 else vps
-        card({"Stage": stage, **({} if ftxt is None else {"Funding": ftxt}), "Variants": f"{ndone:,} / {nv:,}", "Speed": f"{sp:,.0f} variants/s", "ETA": _t((nv - ndone) / max(sp, 1e-9)),
+        card({"Stage": stage, **xrow, "Variants": f"{ndone:,} / {nv:,}", "Speed": f"{sp:,.0f} variants/s", "ETA": _t((nv - ndone) / max(sp, 1e-9)),
               f"Best {metric}": f"{sgn * best[0]:.3f}" if best[1] >= 0 else "-", "Best params": best_str()}, ndone / nv, final)
 
     try:
@@ -410,7 +437,7 @@ def sweep(strat, data, grid=None, space=None, n=None, where=None, risk=None, cos
     except OSError:
         pass  # Windows may still hold the mapping; harmless, removed with the folder
     meta = {"format": FORMAT, "id": sid, "name": name, "kernel": f.__name__, "source_hash": _h(_src(f))[:16], "params": names, "kparams": kparams, "grid": {d["name"]: d["spec"] for d in dims}, "n": n,
-            "where": _src(where) if where is not None else None, "risk_const": rconst, "cost": cost, "bps": bps * 1e4, "lev": lev, "delay": int(delay), "sizing": sizing, "data": fp, **({} if ffp is None else {"funding": ffp, "funding_ignored": fign}), "engine_version": engine.VERSION,
+            "where": _src(where) if where is not None else None, "risk_const": rconst, "cost": cost, "bps": bps * 1e4, "lev": lev, "delay": int(delay), "sizing": sizing, "data": fp, **({} if ffp is None else {"funding": ffp, "funding_ignored": fign}), **({} if lq is None else {"liquidation": lq}), **({} if lnote is None else {"notes": [lnote]}), "engine_version": engine.VERSION,
             "seed": seed, "day0": day0, "days": nd, "variants": nv, "metric": metric, "returns_policy": pol, "returns_stored": int((rows >= 0).sum()), "returns_requested": returns,
             "returns_note": {"all": "every variant stores daily returns (float32)", "none": "no daily returns stored", "top": f"top {nstore:,} by {metric} only (selection-biased: no random sample)",
                              "top+random": f"variants x days x 4 B = {nv * per_day / 1e9:.1f} GB > {BUDGET / 1e9:.0f} GB budget: top {nstore * 2 // 3:,} by {metric} + {nstore - nstore * 2 // 3:,} uniform random"}[pol],
@@ -484,7 +511,7 @@ class SweepResult(Result):
             raise RuntimeError("no kernel attached: use qb.sweep_load(id, strat=kernel, data=df) to replay a stored sweep")
         r, m, x = self._row(i), self.meta, self._ctx
         risk = tuple(float(r.get(k, m["risk_const"].get(k, 0.0)) or 0.0) for k in RISK)
-        return engine.simulate(x["f"], x["k"], x["arr"], [float(r[k]) for k in m["kparams"]], risk, delay=d or m["delay"], bps=m["bps"] * mult, lev=m["lev"], fixed=m["sizing"] == "fixed", fr=x.get("fr"))
+        return engine.simulate(x["f"], x["k"], x["arr"], [float(r[k]) for k in m["kparams"]], risk, delay=d or m["delay"], bps=m["bps"] * mult, lev=m["lev"], fixed=m["sizing"] == "fixed", fr=x.get("fr"), **_lkw(x.get("liq")))
 
     def replay(self, rank=0, id=None, mult=1.0, d=None, min_trades=0):
         """Full replay of one variant (rank 0 = best by the sweep metric, or id=) -> qb.Backtest with every performance view; its metrics equal the variant's table row."""
@@ -500,8 +527,9 @@ class SweepResult(Result):
         trades = pl.DataFrame({"entry_ts": tsx.gather(tr[:, 0].astype(int)), "exit_ts": tsx.gather(tr[:, 1].astype(int)), "side": tr[:, 2].astype("int8"), "entry_px": tr[:, 3], "exit_px": tr[:, 4], "fee": tr[:, 5], "ret": tr[:, 6]})
         q = dict(position=True, side="both", max_hold=None, fee_bps=m["cost"]["fee_bps"] * mult, slippage_bps=m["cost"]["slippage_bps"] * mult, leverage=m["lev"], delay=d or m["delay"], init_cash=10_000, sizing=m["sizing"], price="open",
                  variant={k: r[k] for k in m["params"]}, engine_metrics=res["metrics"])
-        bt = Backtest(tsx, o, res["pos"], x, ret, eq, trades, {"turnover": float(np.abs(np.diff(np.r_[0.0, x])).sum() * m["lev"]), "costs": res["costs"], "funding": res["funding"], "gross": res["gross"]}, q,
-                      ["replay of sweep " + m["id"] + f" variant {r['id']}: fills at the open (price=\"open\"); " + (f"funding included ({res['funding'] * 100:+.2f}% of capital, sum of bars); " if self._ctx.get("fr") is not None else "no funding; ") + f"perf views are bar-level like every qb.backtest, the sweep table uses daily returns (see params['engine_metrics'])"], np.r_[0.0, x[:-1]])
+        bt = Backtest(tsx, o, res["pos"], x, ret, eq, trades, {"turnover": float(np.abs(np.diff(np.r_[0.0, x])).sum() * m["lev"]), "costs": res["costs"], "funding": res["funding"], "gross": res["gross"], **({} if not self._ctx.get("liq") else {"liquidations": res["nliq"]})}, q,
+                      ["replay of sweep " + m["id"] + f" variant {r['id']}: fills at the open (price=\"open\"); " + (f"funding included ({res['funding'] * 100:+.2f}% of capital, sum of bars); " if self._ctx.get("fr") is not None else "no funding; ") + f"perf views are bar-level like every qb.backtest, the sweep table uses daily returns (see params['engine_metrics'])"]
+                      + ([f"{res['nliq']} liquidation{'s' * (res['nliq'] != 1)}"] if res["nliq"] > 0 else []), np.r_[0.0, x[:-1]])
         return bt
 
     def verify(self, **kw):
@@ -530,7 +558,8 @@ def sweeps():
 
 def sweep_load(name_or_id, strat=None, data=None, funding=None):
     """Open a stored sweep by id (prefix) or name (newest). Pass strat= and data= (the same kernel and frame) to enable replay / cost-delay stress; the kernel source and the data fingerprint are checked.
-    A sweep run with funding= also needs funding= (the same frame, fingerprint checked) there; one run without it must not get one."""
+    A sweep run with funding= also needs funding= (the same frame, fingerprint checked) there; one run without it must not get one.
+    A sweep run with liquidation= replays with the same model (read from meta.json; nothing to pass)."""
     t = sweeps().filter((sweeps()["id"].str.starts_with(str(name_or_id))) | (sweeps()["name"] == name_or_id))
     if not t.height:
         raise FileNotFoundError(f"no sweep {name_or_id!r} in {sweep_dir()} (qb.sweeps() lists them)")
@@ -550,7 +579,7 @@ def sweep_load(name_or_id, strat=None, data=None, funding=None):
             raise ValueError(("this sweep was run with funding= (" + f"{meta['funding']['rows']:,} events): pass the same funding frame to sweep_load(..., funding=)" if funding is None else
                               "the funding frame differs from the one this sweep was run with (rows / first / last ts / hash): replay would not match its table") if meta.get("funding") else
                              "this sweep was run without funding: replaying it with funding= would not match its table")
-        ctx = {"f": strat, "k": len(meta["kparams"]), "arr": arr, "fr": fr}
+        ctx = {"f": strat, "k": len(meta["kparams"]), "arr": arr, "fr": fr, "liq": meta.get("liquidation")}  # the liquidation model comes from meta.json
     return SweepResult(path, meta, ctx)
 
 

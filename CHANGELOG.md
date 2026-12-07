@@ -7,6 +7,12 @@ All notable changes. Versions follow [semver](https://semver.org); the version l
 
 ### Added
 
+- **Liquidation in `qb.sweep`** (Q3b-1b, default OFF = ids and numbers bit-identical, `engine.VERSION` stays "1", engine arithmetic untouched):
+  `qb.sweep(..., liquidation=None | True | {"mmr": 0.005, "fee_bps": 0})` (True = defaults) runs the Q3b-1a isolated-margin model in the chunks, the returns
+  pass, `replay` and `replay_fn`. Validated up front (`0 <= mmr < 0.5`, `fee_bps >= 0`, unknown keys raise). It is part of the sweep id and of `meta.json`
+  (`liquidation`) only when given; `qb.sweep_load` replays with it from meta. `SweepResult.replay`: `bt.costs["liquidations"]` and a `N liquidations` line in
+  `bt.notes` when N > 0. Leverage > 1 without `liquidation=` does not raise: `meta["notes"]` and a `Note` row on the progress card say that losses are not
+  capped at the margin. `qb.verify` is unchanged (only its `replay_fn` based tests see the model).
 - **Liquidation in the engine** (Q3b-1a, engine only, default OFF = bit-identical, `engine.VERSION` stays "1"): `engine.simulate(..., liq=True, mmr=0.005,
   liq_fee_bps=0)` / `make_chunk` run keywords. Isolated-margin level from the entry exposure `E = lev x |target|` (`ep x (1 -+ 1/E +- mmr)`), checked on each held
   candle like the stops (gap fills at the open; the adverse level closer to the entry wins; take-profit after both), closes like a stop (latch), charges cost +
