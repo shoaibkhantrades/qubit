@@ -7,6 +7,11 @@ All notable changes. Versions follow [semver](https://semver.org); the version l
 
 ### Added
 
+- **Liquidation in the engine** (Q3b-1a, engine only, default OFF = bit-identical, `engine.VERSION` stays "1"): `engine.simulate(..., liq=True, mmr=0.005,
+  liq_fee_bps=0)` / `make_chunk` run keywords. Isolated-margin level from the entry exposure `E = lev x |target|` (`ep x (1 -+ 1/E +- mmr)`), checked on each held
+  candle like the stops (gap fills at the open; the adverse level closer to the entry wins; take-profit after both), closes like a stop (latch), charges cost +
+  `liq_fee_bps x E`, held-candle returns floored at -1. `simulate` returns `nliq` and per-trade `reasons` (0 signal, 1 stop/tp/trail, 2 max_hold, 3 liquidation,
+  4 end); trades layout and METRICS unchanged. The `qb.sweep` switch comes next.
 - **Funding in the sweep engine** (Q3a): `qb.sweep(..., funding=frame)` (`ts` + `funding_rate`, as `qb.load(kind="funding")`) charges perpetual funding to the
   held position: longs pay a positive rate. Events are rounded to the second and belong to the first bar with `ts >= e`; the position held through the
   previous candle pays `-position x leverage x rate` in the same return leg as the gross candle return (`engine.funding_array`; `engine.simulate(..., fr=)`

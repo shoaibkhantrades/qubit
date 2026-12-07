@@ -65,6 +65,35 @@ def _stop(s, ep, ext, o, h, l, sl, tp, tr):
 
 
 @njit
+def _stopl(s, ep, ext, o, h, l, sl, tp, tr, lq):
+    """_stop with a LIQUIDATION level lq (long: -inf = none). Returns (hit, exit_price, new_ext, liquidated). Same worst-case order: of the stop/trail
+    level and lq the one closer to the entry on the adverse side wins (the stop at a tie), a gap open beyond it fills at the open, take-profit after both."""
+    if s > 0:
+        lv = ep * (1.0 - sl) if sl > 0 else -np.inf
+        lp = max(lv, ext * (1.0 - tr)) if tr > 0 else lv
+        if o <= max(lp, lq):
+            return True, o, ext, lq > lp
+        ext = max(ext, h)
+        ln = max(lv, ext * (1.0 - tr)) if tr > 0 else lv
+        if l <= max(ln, lq):
+            return True, max(ln, lq), ext, lq > ln
+        if tp > 0 and h >= ep * (1.0 + tp):
+            return True, ep * (1.0 + tp), ext, False
+    else:
+        lv = ep * (1.0 + sl) if sl > 0 else np.inf
+        lp = min(lv, ext * (1.0 + tr)) if tr > 0 else lv
+        if o >= min(lp, lq):
+            return True, o, ext, lq < lp
+        ext = min(ext, l)
+        ln = min(lv, ext * (1.0 + tr)) if tr > 0 else lv
+        if h >= min(ln, lq):
+            return True, min(ln, lq), ext, lq < ln
+        if tp > 0 and l <= ep * (1.0 - tp):
+            return True, ep * (1.0 - tp), ext, False
+    return False, o, ext, False
+
+
+@njit
 def _summary(daily, fixed, ntr, nwin, gp, gl, tsum, expo, nbars, turn, m):
     """Daily returns (calendar grid, 0 on days without bars) -> the 13 METRICS, same conventions as qb.perf on the daily frame (365 d/yr, ddof=1)."""
     nd = len(daily)
@@ -98,33 +127,43 @@ def _summary(daily, fixed, ntr, nwin, gp, gl, tsum, expo, nbars, turn, m):
 
 
 @njit
-def _sim(pos, o, h, l, ts, day0, delay, bps, lev, fixed, sl, tp, tr, mh, daily, m, full, rb, xb, trs, acc, fr):
+def _sim(pos, o, h, l, ts, day0, delay, bps, lev, fixed, sl, tp, tr, mh, daily, m, full, rb, xb, trs, acc, fr, liq=False, mmr=0.005, lfee=0.0):
     """Simulate ONE variant. `daily` (nd, zeros) receives the daily returns, `m` (13) the metrics. full=True also fills rb (bar returns),
     xb (position after execution), trs (one row per trade: entry bar, exit bar, side, entry px, exit px, fee, ret) and acc = [gross, costs, funding].
-    `fr` = funding rate per bar (funding_array) or any array of length != n (e.g. zeros(1)) = no funding: that path runs the old arithmetic unchanged."""
+    `fr` = funding rate per bar (funding_array) or any array of length != n (e.g. zeros(1)) = no funding: that path runs the old arithmetic unchanged.
+    liq=True adds the isolated-margin LIQUIDATION (mmr = maintenance margin rate, lfee = liquidation fee as a fraction of the exposure); liq=False runs the old
+    arithmetic. Optional outputs (full=True only, by shape): trs with >= 8 columns gets the exit reason in column 7 (0 signal/flip, 1 stop/tp/trail, 2 max_hold,
+    3 liquidation, 4 end of data), acc with >= 4 entries gets the number of liquidations in acc[3]."""
     n = len(o)
     hasf = len(fr) == n
     cost = lev * bps
     xp, ep, ext, tl, tf, dr, latch, turn, gp, gl, tsum = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
-    held, ntr, nwin, expo, ent = 0, 0, 0, 0, 0
+    held, ntr, nwin, expo, ent, nliq, lq = 0, 0, 0, 0, 0, 0, 0.0
+    rsn = full and trs.shape[1] > 7
     day = ts[0] // DAY - day0
     for k in range(n):
         d = ts[k] // DAY - day0
         if d != day:
             daily[day] = dr
             dr, day = 0.0, d
-        hit, px, xq, cs, gross = False, o[k], xp, 0.0, 0.0
+        hit, px, xq, cs, gross, lqd, mhx = False, o[k], xp, 0.0, 0.0, False, False
         if k > 0 and xp != 0.0:  # candle k-1 was held by xp
             s = _sign(xp)
-            hit, spx, ext = _stop(s, ep, ext, o[k - 1], h[k - 1], l[k - 1], sl, tp, tr)
+            if liq:
+                hit, spx, ext, lqd = _stopl(s, ep, ext, o[k - 1], h[k - 1], l[k - 1], sl, tp, tr, lq)
+            else:
+                hit, spx, ext = _stop(s, ep, ext, o[k - 1], h[k - 1], l[k - 1], sl, tp, tr)
             px = spx if hit else o[k]
             gross = xp * lev * (px / o[k - 1] - 1.0)
             held += 1
             expo += 1
             if hit:
                 cs, xq, latch = cost * abs(xp), 0.0, s
+                if lqd:  # liquidated: closed like a stop + liquidation fee on the exposure
+                    cs += lfee * lev * abs(xp)
+                    nliq += 1
         if (not hit) and xq != 0.0 and mh > 0 and held >= mh:  # max_hold reached: leave at this open, latched like a stop
-            latch = _sign(xq)
+            latch, mhx = _sign(xq), True
         tg = pos[k - delay] if k >= delay else 0.0
         tg = 0.0 if tg != tg else min(1.0, max(-1.0, tg))
         if latch != 0.0:  # stopped-out latch: stay flat until the signal goes flat or flips
@@ -138,6 +177,8 @@ def _sim(pos, o, h, l, ts, day0, delay, bps, lev, fixed, sl, tp, tr, mh, daily, 
         c_new = cost * abs(tg) if start else 0.0
         fund = -xp * lev * fr[k] if hasf else 0.0  # funding of the events assigned to bar k, paid by the position held at that instant (xp)
         p_old, p_new = (gross + fund - c_old) if hasf else (gross - c_old), -c_new
+        if liq and xp != 0.0:  # no insurance fund: a held candle (the liquidation candle, the gap leg before it) loses at most the whole equity
+            p_old = max(p_old, -1.0)
         r = p_old + p_new if fixed else max((1.0 + p_old) * (1.0 + p_new) - 1.0, -1.0)
         if xp != 0.0:
             tl += p_old if fixed else math.log1p(max(p_old, -1.0 + 1e-12))
@@ -146,6 +187,8 @@ def _sim(pos, o, h, l, ts, day0, delay, bps, lev, fixed, sl, tp, tr, mh, daily, 
                 tret = tl if fixed else math.expm1(tl)
                 if full:
                     trs[ntr, 0], trs[ntr, 1], trs[ntr, 2], trs[ntr, 3], trs[ntr, 4], trs[ntr, 5], trs[ntr, 6] = ent, k - 1 if hit else k, _sign(xp), ep, px, tf, tret
+                    if rsn:
+                        trs[ntr, 7] = 3 if lqd else (1 if hit else (2 if mhx and latch != 0.0 else 0))
                 ntr += 1
                 nwin += 1 if tret > 0 else 0
                 gp += max(tret, 0.0)
@@ -155,6 +198,10 @@ def _sim(pos, o, h, l, ts, day0, delay, bps, lev, fixed, sl, tp, tr, mh, daily, 
         if start:
             tl, tf = (p_new if fixed else math.log1p(p_new)), c_new
             ep, ext, held, ent = o[k], o[k], 0, k
+            if liq:  # isolated-margin liquidation level of this trade, from the entry exposure E = lev x |target|
+                e = lev * abs(tg)
+                lq = o[k] * (1.0 - 1.0 / e + mmr) if tg > 0 else o[k] * (1.0 + 1.0 / e - mmr)
+                lq = -np.inf if lq <= 0.0 else lq  # long with E x (1 + mmr) <= 1: no liquidation level
         if tg == 0.0:
             held = 0
         turn += abs(xq - xp) + abs(tg - xq)
@@ -170,12 +217,16 @@ def _sim(pos, o, h, l, ts, day0, delay, bps, lev, fixed, sl, tp, tr, mh, daily, 
         tret = tl if fixed else math.expm1(tl)
         if full:
             trs[ntr, 0], trs[ntr, 1], trs[ntr, 2], trs[ntr, 3], trs[ntr, 4], trs[ntr, 5], trs[ntr, 6] = ent, n - 1, _sign(xp), ep, o[n - 1], tf, tret
+            if rsn:
+                trs[ntr, 7] = 4
         ntr += 1
         nwin += 1 if tret > 0 else 0
         gp += max(tret, 0.0)
         gl += max(-tret, 0.0)
         tsum += tret
     _summary(daily, fixed, ntr, nwin, gp, gl, tsum, expo, n, turn, m)
+    if full and len(acc) > 3:
+        acc[3] = nliq
     return ntr
 
 
@@ -196,23 +247,23 @@ def _adapt(f, k):
 
 def make_chunk(f, k):
     """Compile (first run: slow, then cached) the parallel chunk runner for kernel f with k parameters:
-    run(o,h,l,c,v,ts, day0, nd, P(nv,k), R(nv,4: sl,tp,trail,max_hold), delay, bps, lev, fixed, store, metrics(nv,13), daily(nv,nd|1) f32 [, fr(n) funding rates per bar]);
-    the trailing `fr` (funding_array) is optional: left out = no funding."""
+    run(o,h,l,c,v,ts, day0, nd, P(nv,k), R(nv,4: sl,tp,trail,max_hold), delay, bps, lev, fixed, store, metrics(nv,13), daily(nv,nd|1) f32 [, fr(n) funding rates per bar]
+    [, liq=False, mmr=0.005, liq_fee_bps=0.0]); the trailing `fr` (funding_array) is optional: left out = no funding; liq=True = liquidation model (see _sim)."""
     call = _adapt(f, k)
 
     @njit(parallel=True)
-    def _run(o, h, l, c, v, ts, day0, nd, P, R, delay, bps, lev, fixed, store, metrics, daily, fr):
+    def _run(o, h, l, c, v, ts, day0, nd, P, R, delay, bps, lev, fixed, store, metrics, daily, fr, liq, mmr, lfee):
         e1, e2, e3, e4 = np.empty(1), np.empty(1), np.empty((1, 7)), np.empty(3)
         for i in prange(P.shape[0]):
             pos = call(o, h, l, c, v, ts, P[i])
             dd = np.zeros(nd)
-            _sim(pos, o, h, l, ts, day0, delay, bps, lev, fixed, R[i, 0], R[i, 1], R[i, 2], R[i, 3], dd, metrics[i], False, e1, e2, e3, e4, fr)
+            _sim(pos, o, h, l, ts, day0, delay, bps, lev, fixed, R[i, 0], R[i, 1], R[i, 2], R[i, 3], dd, metrics[i], False, e1, e2, e3, e4, fr, liq, mmr, lfee)
             if store:
                 for t in range(nd):
                     daily[i, t] = dd[t]
 
-    def run(*a):  # 17 positional args (no funding) or 18 (+ fr); plain Python so the old call signature keeps working
-        return _run(*a) if len(a) == 18 else _run(*a, _NOFR)
+    def run(*a, liq=False, mmr=0.005, liq_fee_bps=0.0):  # 17 positional args (no funding) or 18 (+ fr); plain Python so the old call signature keeps working
+        return _run(*(a if len(a) == 18 else a + (_NOFR,)), bool(liq), float(mmr), liq_fee_bps / 1e4)
     return run
 
 
@@ -227,9 +278,10 @@ def arrays(df):
     return (*a, ts)
 
 
-def simulate(f, k, arr, params, risk=(0, 0, 0, 0), delay=1, bps=5.0, lev=1.0, fixed=False, fr=None):
+def simulate(f, k, arr, params, risk=(0, 0, 0, 0), delay=1, bps=5.0, lev=1.0, fixed=False, fr=None, liq=False, mmr=0.005, liq_fee_bps=0.0):
     """ONE variant, full output (replay): returns dict pos, x (position after execution), ret (bar returns), trades (n,7), daily, metrics, gross, costs,
-    funding (sum of the per-bar funding contributions, 0.0 without `fr`). fr = funding_array(...) of these bars or None."""
+    funding (sum of the per-bar funding contributions, 0.0 without `fr`), nliq (number of liquidations), reasons (int64 per trade: 0 signal/flip,
+    1 stop/tp/trail, 2 max_hold, 3 liquidation, 4 end of data). fr = funding_array(...) of these bars or None. liq=True = liquidation model (mmr, liq_fee_bps)."""
     o, h, l, c, v, ts = arr
     if fr is None:
         fr = _NOFR
@@ -239,6 +291,7 @@ def simulate(f, k, arr, params, risk=(0, 0, 0, 0), delay=1, bps=5.0, lev=1.0, fi
     pos = np.asarray(f(o, h, l, c, v, ts, *params), dtype=np.float64)
     day0, n = ts[0] // DAY, len(o)
     nd = int(ts[-1] // DAY - day0 + 1)
-    daily, m, rb, xb, trs, acc = np.zeros(nd), np.zeros(len(METRICS)), np.zeros(n), np.zeros(n), np.zeros((n + 1, 7)), np.zeros(3)
-    nt = _sim(pos, o, h, l, ts, day0, int(delay), bps / 1e4, float(lev), bool(fixed), *map(float, risk), daily, m, True, rb, xb, trs, acc, fr)
-    return {"pos": pos, "x": xb, "ret": rb, "trades": trs[:nt], "daily": daily, "metrics": dict(zip(METRICS, map(float, m))), "gross": float(acc[0]), "costs": float(acc[1]), "funding": float(acc[2])}
+    daily, m, rb, xb, trs, acc = np.zeros(nd), np.zeros(len(METRICS)), np.zeros(n), np.zeros(n), np.zeros((n + 1, 8)), np.zeros(4)
+    nt = _sim(pos, o, h, l, ts, day0, int(delay), bps / 1e4, float(lev), bool(fixed), *map(float, risk), daily, m, True, rb, xb, trs, acc, fr, bool(liq), float(mmr), liq_fee_bps / 1e4)
+    return {"pos": pos, "x": xb, "ret": rb, "trades": np.ascontiguousarray(trs[:nt, :7]), "daily": daily, "metrics": dict(zip(METRICS, map(float, m))), "gross": float(acc[0]),
+            "costs": float(acc[1]), "funding": float(acc[2]), "nliq": int(acc[3]), "reasons": trs[:nt, 7].astype(np.int64)}

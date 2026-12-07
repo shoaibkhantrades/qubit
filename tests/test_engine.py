@@ -213,3 +213,103 @@ def test_funding_assignment_rule_and_ignored_events():
     assert inside["funding"] == pytest.approx(-(rate[2] + rate[3]))  # long, lev 1: paid by the position held at the event
     with pytest.raises(ValueError, match="bars"):
         engine.simulate(lambda *a: pos, 0, engine.arrays(df), (), fr=np.zeros(5))
+
+
+# ---------------- Q3b-1a: liquidation in the engine ----------------
+
+def _liq(df, pos, **kw):
+    kw.setdefault("lev", 10.0)
+    kw.setdefault("mmr", 0.002)
+    return sim(df, pos, liq=True, **kw)
+
+
+@pytest.mark.parametrize("fixed", [False, True])
+def test_liquidation_off_is_bit_identical(fixed):
+    """liq=False (whatever mmr / fee) runs the old arithmetic: same bar returns, positions, trades, daily returns and metrics as a run without the new args."""
+    df = make(1500, 11)
+    arr, risk = engine.arrays(df), (0.02, 0.04, 0.03, 40)
+    a = engine.simulate(_sma_k, 2, arr, (8, 30), risk, bps=5.0, lev=3.0, fixed=fixed)
+    b = engine.simulate(_sma_k, 2, arr, (8, 30), risk, bps=5.0, lev=3.0, fixed=fixed, liq=False, mmr=0.05, liq_fee_bps=50)
+    for k in ("pos", "x", "ret", "trades", "daily", "reasons"):
+        assert np.array_equal(a[k], b[k]), k
+    assert np.array_equal(list(a["metrics"].values()), list(b["metrics"].values()), equal_nan=True)
+    assert a["gross"] == b["gross"] and a["costs"] == b["costs"] and a["nliq"] == b["nliq"] == 0 and a["trades"].shape[1] == 7
+    assert set(a["reasons"].tolist()) <= {0, 1, 2, 4} and len(a["reasons"]) == len(a["trades"])
+    P, R = np.array([[8.0, 30.0], [5.0, 20.0]]), np.tile(np.array(risk, float), (2, 1))
+    o, h, l, c, v, ts = arr
+    nd = int(ts[-1] // engine.DAY - ts[0] // engine.DAY + 1)
+    run, M0, M1 = engine.make_chunk(jit.njit(_sma_k) if jit.HAVE else _sma_k, 2), np.zeros((2, 13)), np.zeros((2, 13))
+    run(o, h, l, c, v, ts, ts[0] // engine.DAY, nd, P, R, 1, 5e-4, 3.0, fixed, False, M0, np.zeros((1, 1), np.float32))
+    run(o, h, l, c, v, ts, ts[0] // engine.DAY, nd, P, R, 1, 5e-4, 3.0, fixed, False, M1, np.zeros((1, 1), np.float32), liq=False, mmr=0.05, liq_fee_bps=50)
+    assert np.array_equal(M0, M1, equal_nan=True)
+
+
+@pytest.mark.parametrize("side", [1.0, -1.0])
+def test_liquidation_level_long_and_short(side):
+    """lev 10, mmr 0.002: E = 10, level = 100 x (1 -+ 1/E +- mmr) = 90.2 (long) / 109.8 (short). A 9.6% adverse wick survives, 10.4% liquidates at the level."""
+    lq, w = 100 * (1 - side * (0.1 - 0.002)), lambda pct: (100, 100 + (side < 0) * pct, 100 - (side > 0) * pct)
+    ok = _liq(bars_with(b1=w(9.6)), side * np.ones(8))
+    assert ok["nliq"] == 0 and ok["x"].tolist() == [0] + [side] * 7 and ok["reasons"].tolist() == [4]
+    r = _liq(bars_with(b1=w(10.4)), side * np.ones(8), bps=5.0, liq_fee_bps=10)
+    t, c = r["trades"], 10 * 5e-4
+    assert r["nliq"] == 1 and r["reasons"].tolist() == [3] and r["x"].tolist() == [0, side, 0, 0, 0, 0, 0, 0]
+    assert t[0, 4] == pytest.approx(lq) and t[0, 0] == 1 and t[0, 1] == 1
+    assert r["ret"][2] == pytest.approx(-(1 - 0.002 * 10) - c - 10 * 10e-4)  # -(1 - mmr x E) - cost - liq fee x E
+    assert t[0, 6] == pytest.approx((1 - c) * (1 - (1 - 0.002 * 10) - c - 0.01) - 1) and t[0, 5] == pytest.approx(2 * c + 0.01)
+    d = sim(bars_with(b1=w(9.6)), side * np.ones(8), lev=10.0, liq=True)  # default mmr 0.005: level at 9.5% -> 9.6% liquidates
+    assert d["nliq"] == 1 and d["trades"][0, 4] == pytest.approx(100 * (1 - side * 0.095))
+    if side > 0:  # long with E x (1 + mmr) <= 1: level <= 0 = no liquidation, even a 99.5% wick
+        assert _liq(bars_with(b1=(100, 100, 0.5)), np.ones(8), lev=1.0, mmr=0.0)["nliq"] == 0
+
+
+@pytest.mark.parametrize("fixed", [False, True])
+def test_liquidation_gap_fills_at_the_open_and_loss_is_floored(fixed):
+    o = [100, 100, 85, 85, 85, 85, 85, 85]
+    df = ohlc(o, [100, 100, 85, 85, 85, 85, 85, 85], [100, 95, 85, 85, 85, 85, 85, 85])
+    r = _liq(df, np.ones(8), fixed=fixed)
+    assert r["ret"][2] == -1.0 and abs(r["ret"][3:]).sum() == 0  # gap leg 10 x -15% = -150% floored at -100%; the liquidation at the open adds nothing
+    assert r["nliq"] == 1 and r["reasons"].tolist() == [3] and r["trades"][0, 4] == 85 and r["trades"][0, 1] == 2
+    assert r["trades"][0, 6] == pytest.approx(-1.0) and r["metrics"]["total_return"] == pytest.approx(-1.0)
+    assert sim(df, np.ones(8), lev=10.0, fixed=fixed)["ret"][2] == (pytest.approx(-1.0) if not fixed else pytest.approx(-1.5))  # liq off: old numbers
+
+
+def test_stop_vs_liquidation_closer_to_entry_wins():
+    b = bars_with(b1=(100, 100, 89))  # level 90.2
+    r = _liq(b, np.ones(8), sl=0.05)
+    assert r["nliq"] == 0 and r["reasons"].tolist() == [1] and r["trades"][0, 4] == pytest.approx(95)
+    r = _liq(b, np.ones(8), sl=0.12)
+    assert r["nliq"] == 1 and r["reasons"].tolist() == [3] and r["trades"][0, 4] == pytest.approx(90.2)
+    r = _liq(bars_with(b1=(100, 112, 100)), -np.ones(8), trail=0.03, tp=0.5)  # short: trail level 103 beats liquidation 109.8
+    assert r["nliq"] == 0 and r["reasons"].tolist() == [1] and r["trades"][0, 4] == pytest.approx(103)
+    r = _liq(bars_with(b1=(100, 100, 89), b2=(85, 85, 85)), np.ones(8), sl=0.05)  # held candle 2 opens below both: the stop (closer) wins, fills at the open
+    assert r["nliq"] == 0 and r["reasons"].tolist() == [1] and r["trades"][0, 4] == pytest.approx(95)
+    assert _liq(bars_with(b1=(100, 115, 89)), np.ones(8), tp=0.1)["reasons"].tolist() == [3]  # take-profit only after both
+
+
+def test_latch_after_liquidation_and_exit_reasons():
+    r = _liq(bars_with(b1=(100, 100, 89)), [1, 1, 1, 1, 0, 1, 1, 1])
+    assert r["x"].tolist() == [0, 1, 0, 0, 0, 0, 1, 1] and r["reasons"].tolist() == [3, 4]
+    r = _liq(bars_with(b1=(100, 100, 89)), [1, 1, 1, -1, -1, -1, 0, 0])  # flip clears the latch
+    assert r["x"].tolist() == [0, 1, 0, 0, -1, -1, -1, 0] and r["reasons"].tolist() == [3, 0]
+    assert sim(bars_with(), [1, 1, 1, 1, 0, 1, -1, -1], mh=2)["reasons"].tolist() == [2, 0, 4]  # max_hold, flip, end of data
+
+
+def test_liquidation_nojit_equals_numba(tmp_path):
+    """QB_NOJIT=1 (pure Python, fresh process) gives the same liquidation run as the numba path."""
+    if not jit.HAVE:
+        pytest.skip("numba not active: compared from the numba side only")
+    import os
+    import subprocess
+    import sys
+    code = ("import sys, numpy as np; from bars import make; from qb import engine, nb\n"
+            "k = lambda o, h, l, c, v, ts, a, b: np.where(nb.sma(c, a) > nb.sma(c, b), 1.0, -1.0)\n"
+            "r = engine.simulate(k, 2, engine.arrays(make(1500, 11)), (8, 30), (0, 0, 0.06, 0), bps=5.0, lev=25.0, liq=True, mmr=0.005, liq_fee_bps=10)\n"
+            "np.savez(sys.argv[1], ret=r['ret'], trades=r['trades'], daily=r['daily'], reasons=r['reasons'], nliq=r['nliq'], m=list(r['metrics'].values()))\n")
+    env = dict(os.environ, QB_NOJIT="1", PYTHONPATH=os.pathsep.join(p for p in sys.path if p))
+    subprocess.run([sys.executable, "-c", code, str(tmp_path / "py.npz")], check=True, env=env, cwd=os.path.dirname(__file__))
+    py = np.load(tmp_path / "py.npz")
+    r = engine.simulate(_sma_k, 2, engine.arrays(make(1500, 11)), (8, 30), (0, 0, 0.06, 0), bps=5.0, lev=25.0, liq=True, mmr=0.005, liq_fee_bps=10)
+    assert r["nliq"] > 0 and int(py["nliq"]) == r["nliq"] and np.array_equal(py["reasons"], r["reasons"])
+    for k in ("ret", "trades", "daily"):
+        np.testing.assert_allclose(py[k], r[k], rtol=1e-12, atol=1e-15, err_msg=k)
+    np.testing.assert_allclose(py["m"], list(r["metrics"].values()), rtol=1e-12, atol=1e-15)
