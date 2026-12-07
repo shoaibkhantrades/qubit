@@ -21,8 +21,8 @@ TESTS = ("dsr", "pbo", "random", "mc", "robust", "wfa", "fdr", "spa", "cpcv", "r
 THRESHOLDS = {  # (pass, warn): higher-is-better unless listed in LOWER; documented in docs/CLAUDE.md
     "dsr": (0.95, 0.80), "psr": (0.95, 0.80), "pbo": (0.25, 0.50), "p_timing": (0.05, 0.10), "p_coin": (0.05, 0.10), "p_signflip": (0.05, 0.10),
     "q_fdr": (0.10, 0.25), "plateau": (0.5, 0.25), "cost_x2_sharpe": (0.0, -0.25), "delay2_sharpe": (0.0, -0.25), "years_positive": (0.6, 0.5),
-    "wfa_sharpe": (0.5, 0.0), "n_trades": (100, 30), "p_spa": (0.05, 0.10), "p_oos_loss": (0.10, 0.25)}
-LOWER = {"pbo", "p_oos_loss", "p_timing", "p_coin", "p_signflip", "q_fdr", "p_spa"}
+    "wfa_sharpe": (0.5, 0.0), "n_trades": (100, 30), "p_spa": (0.05, 0.10), "p_oos_loss": (0.10, 0.25), "liquidations": (0, 2)}
+LOWER = {"pbo", "p_oos_loss", "p_timing", "p_coin", "p_signflip", "q_fdr", "p_spa", "liquidations"}
 CORE = {"dsr", "p_oos_loss", "wfa_sharpe"}  # a FAIL here = FAIL verdict (sweeps); single backtests use psr + p_timing and are capped at WARN
 # PBO is rank based: with a real edge shared by many near-equal variants (a plateau) the IS-best is often below the OOS median (PBO ~ 0.5+)
 # while still profitable OOS. So a high PBO is a FAIL only when the IS-best also tends to LOSE out of sample (p_oos_loss), else a WARN.
@@ -553,7 +553,8 @@ MSG = {"dsr": "Deflated Sharpe {v:.2f} (P[true SR > 0] after {n} trials)", "psr"
        "pbo": "PBO {v:.0%} (chance the IS-best is below the OOS median)", "p_timing": "random-timing p = {v:.3f}", "p_coin": "coin-flip direction p = {v:.3f}",
        "p_signflip": "sign-flip p = {v:.3f}", "q_fdr": "BH-FDR q = {v:.3f} for this variant", "plateau": "neighbourhood plateau score {v:.2f} (1 = plateau, 0 = spike)",
        "cost_x2_sharpe": "Sharpe at 2x costs {v:.2f}", "delay2_sharpe": "Sharpe with delay 2 {v:.2f}", "years_positive": "positive years {v:.0%}",
-       "wfa_sharpe": "walk-forward OOS Sharpe {v:.2f}", "p_oos_loss": "IS-best loses out of sample in {v:.0%} of CSCV splits", "n_trades": "{v:.0f} trades", "p_spa": "Hansen SPA p = {v:.3f}"}
+       "wfa_sharpe": "walk-forward OOS Sharpe {v:.2f}", "p_oos_loss": "IS-best loses out of sample in {v:.0%} of CSCV splits", "n_trades": "{v:.0f} trades", "p_spa": "Hansen SPA p = {v:.3f}",
+       "liquidations": "the chosen variant is liquidated {v:.0f} times (non-core check)"}
 
 
 def edge_verdict(values, thresholds=None, sweep=True):
@@ -660,6 +661,10 @@ def verify(obj, variant="best", rank=None, id=None, tests="all", n_random=5000, 
     n_tot = n_sw + extra
     daily, T, vals, out = pk.R[r_i], {}, {"_n_trials": n_tot}, {}
     full = pk.replay(tgt) if pk.replay else None
+    lev = float(pk.meta.get("lev", pk.meta.get("leverage", 1.0)) or 1.0)
+    nliq = full.get("nliq") if full is not None else None
+    if nliq is not None and (lev > 1 or nliq > 0):  # leverage 1 without liquidations: no row (verdicts / reasons unchanged)
+        vals["liquidations"] = float(nliq)
     vals["psr"] = psr(daily).psr
     T["psr"] = psr(daily)
     T["min_trl"] = Test(test="min_trl", days=min_trl(daily), have=len(daily))
@@ -727,6 +732,13 @@ def verify(obj, variant="best", rank=None, id=None, tests="all", n_random=5000, 
     v, reasons, rows = edge_verdict(vals, thresholds, sweep)
     if extra:  # at most 6 lines: verdict head, the trial line, 4 checks
         reasons = reasons[:1] + [(f"DSR counts N={n_tot:,} trials: this sweep {n_sw:,} + {extra:,} {why_extra}" if sweep and "dsr" in want else f"{extra:,} {why_extra}: this backtest is one pick out of {n_tot:,}, and a single backtest cannot be deflated")] + reasons[1:5]
+    pre = []  # leverage / liquidation lines go right after the head (still at most 6 lines)
+    if vals.get("liquidations", 0) > 0:
+        pre.append(f"{next(s for k, _, s, *_ in rows if k == 'liquidations')}: the chosen variant is liquidated {vals['liquidations']:.0f} times at leverage {lev:g}")
+    if lev > 1 and not pk.meta.get("liquidation"):
+        pre.append(f"WARN: leverage {lev:g}, liquidation not modelled")
+    if pre:
+        reasons = (reasons[:1] + pre + [m for m in reasons[1:] if "is liquidated" not in m or not vals.get("liquidations")])[:6]
     tid = int(tb["id"][tgt]) if "id" in tb.columns else tgt
     info = {"params": {k: tb[k][tgt] for k in pk.params}, "sharpe": float(s[tgt]), "n_trials": n_sw, "n_trials_sweep": n_sw, "n_trials_ledger_extra": extra, "n_trials_total": n_tot, "days": len(daily), "dates": pk.dates, "funding": bool(pk.meta.get("funding")) or pk.meta.get("fr") is not None}  # funding included in the sweep's returns / replay
     res = VerifyResult(T, v, reasons, rows, tid, sweep, info)

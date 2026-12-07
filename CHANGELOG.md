@@ -7,6 +7,7 @@ All notable changes. Versions follow [semver](https://semver.org); the version l
 
 ### Added
 
+- **Liquidations check in `qb.verify`** (Q3b-2a): new NON-core check `liquidations` = `nliq` of the chosen variant's `replay_fn` run, `THRESHOLDS["liquidations"] = (0, 2)` (PASS 0, WARN 1-2, FAIL >= 3; counted like any non-core check: a FAIL makes the verdict WARN, never FAIL). `nliq > 0` adds the reason line `the chosen variant is liquidated N times at leverage L`; leverage > 1 without `liquidation` in the sweep meta adds `WARN: leverage L, liquidation not modelled` (a line only). Leverage 1, no replay or no `nliq`: no row, verdicts / reasons identical. Engine, sweep and `qb.backtest` untouched.
 - **Liquidation in `qb.sweep`** (Q3b-1b, default OFF = ids and numbers bit-identical, `engine.VERSION` stays "1", engine arithmetic untouched):
   `qb.sweep(..., liquidation=None | True | {"mmr": 0.005, "fee_bps": 0})` (True = defaults) runs the Q3b-1a isolated-margin model in the chunks, the returns
   pass, `replay` and `replay_fn`. Validated up front (`0 <= mmr < 0.5`, `fee_bps >= 0`, unknown keys raise). It is part of the sweep id and of `meta.json`

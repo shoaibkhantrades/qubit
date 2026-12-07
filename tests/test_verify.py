@@ -224,3 +224,42 @@ def test_memory_bound_subset_keeps_integer_rows():
     R = rng(1).normal(0, 0.01, (60, 200))
     rows = V._subset(R, 20, [], 0)
     assert rows.dtype.kind == "i" and len(rows) == 20 and V.pbo(R, S=8, max_variants=20).n_variants == 20
+
+
+def _liq_pack(nliq, lev, liquidation=None, rep=True):
+    R = rng(5).normal(0, 0.01, (6, 400))
+    R[2] += 0.004
+    tb = pl.DataFrame({"id": np.arange(6), "a": np.arange(6.0), "sharpe": V._sr(R) * math.sqrt(365)})
+    ts = np.arange(400) * 86_400_000
+    full = {"daily": R[2], "metrics": {"n_trades": 120, "sharpe": 1.0, "total_return": 0.1}, "x": np.zeros(400), "trades": np.zeros((0, 7)), **({} if nliq is None else {"nliq": nliq})}
+    meta = {"n_trials": 6, "lev": lev, "bps": 5.0, "o": np.ones(400), "ts": ts, **({"liquidation": liquidation} if liquidation else {})}
+    return V.Pack(R, np.arange(6), tb, ["a"], np.arange(400).astype("datetime64[D]"), (lambda i, mult=1.0, d=None: full) if rep else None, meta=meta)
+
+
+def _liq_verify(pk):
+    return V.verify(pk, "best", tests=["dsr"], trials=None)
+
+
+def test_liquidations_check_status_mapping_and_reasons_line():
+    for nliq, st in ((0, "PASS"), (2, "WARN"), (5, "FAIL")):
+        v = _liq_verify(_liq_pack(nliq, 3.0, {"mmr": 0.005}))
+        row = v.checks.filter(pl.col("check") == "liquidations")
+        assert row.height == 1 and row["status"][0] == st and row["value"][0] == nliq and row["pass_at"][0] == 0
+        line = f"{st}: the chosen variant is liquidated {nliq} times at leverage 3"
+        assert (line in v.reasons) == (nliq > 0) and len(v.reasons) <= 6 and sum("is liquidated" in m for m in v.reasons) == 1 and (nliq == 0 or "(non-core check)" not in "".join(v.reasons))
+        assert not any("not modelled" in m for m in v.reasons)  # the model is on
+    assert V.THRESHOLDS["liquidations"] == (0, 2) and V.edge_verdict({"liquidations": 5.0, "dsr": 0.99, "p_oos_loss": 0.01, "wfa_sharpe": 1.2})[0] == "WARN"  # non-core FAIL = WARN only
+
+
+def test_liquidations_leverage_note_and_unchanged_without_leverage():
+    v = _liq_verify(_liq_pack(0, 3.0))  # leverage > 1, no model
+    assert "WARN: leverage 3, liquidation not modelled" in v.reasons
+    base = _liq_verify(_liq_pack(0, 1.0))
+    assert "liquidations" not in base.checks["check"].to_list() and not any("liquidat" in m for m in base.reasons)
+    w = _liq_verify(_liq_pack(None, 1.0))  # leverage 1, replay without nliq: identical to the old output
+    assert w.reasons == base.reasons and w.verdict == base.verdict and w.checks.equals(base.checks)
+    w = _liq_verify(_liq_pack(None, 1.0, rep=False))  # no replay at all
+    assert "liquidations" not in w.checks["check"].to_list() and not any("liquidat" in m for m in w.reasons)
+    # the note / row change nothing else: same statuses and values for every other check
+    a, b = v.checks.filter(pl.col("check") != "liquidations"), base.checks
+    assert a.equals(b) and v.verdict == base.verdict
