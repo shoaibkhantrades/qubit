@@ -7,6 +7,15 @@ All notable changes. Versions follow [semver](https://semver.org); the version l
 
 ### Added
 
+- **Trial ledger** (Q2): `qb.ledger`, an append-only `trials.jsonl` in the sweep store folder. Every new `qb.sweep` adds one record (once per sweep id: loading a
+  finished sweep, resuming an already recorded one and `bench=True` add nothing); `qb.ledger.add(n, note, symbol=None, step_ms=None)` logs trials made by hand;
+  `qb.ledger.table()`, `n_trials(...)` (scope `"data"` = same symbol or data hash, same step, overlapping period; `"all"`) and `summary(...)` read it.
+  There is no delete or reset: archive by moving the file.
+- **Ledger-aware DSR**: `qb.verify(..., trials="ledger"|None|int, ledger_scope="data"|"all")`. N for the Deflated Sharpe Ratio = this sweep's rows + the trials of
+  all other ledger records on the same data (`int` = `max(rows, int)`; `trials=None` = the old behaviour, same numbers). The variance of the Sharpes is still the
+  sweep's own (an approximation: other trials are assumed to be as dispersed). New `v.info` / `v.facts()` keys `n_trials_sweep`, `n_trials_ledger_extra`,
+  `n_trials_total`, a `.reasons` line when extra trials were counted, and the numbers in the Verdict tab. A single backtest with `data=` reports the ledger
+  count and stays capped at WARN (no DSR). Sweep ids, `engine.VERSION` and all engine numbers are unchanged.
 - **`qb.check_lookahead(fn, df, cuts=12, warmup=None, seed=0, tol=1e-9, params=(), symbol_col=None)`** (Q1a): a truncation test for your own
   signals (polars Expr, callable or `@qb.kernel`). At seeded cut points it checks that the signal on the first m bars is the same as on the full
   data, and that replacing every later bar with random noise does not change earlier rows. Returns a `Test` (`ok`, first bad row, `message`).

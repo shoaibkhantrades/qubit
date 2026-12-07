@@ -595,7 +595,8 @@ class VerifyResult(Result):
 
     def facts(self):
         t = self.tests
-        return {"sweep": self.sweep, "heat": hasattr(self, "heat"), **{k: True for k in t}, "years": t["subperiods"].n_years if "subperiods" in t else 0}
+        return {"sweep": self.sweep, "heat": hasattr(self, "heat"), **{k: True for k in t}, "years": t["subperiods"].n_years if "subperiods" in t else 0,
+                **{k: self.info.get(k, 0) for k in ("n_trials_sweep", "n_trials_ledger_extra", "n_trials_total")}}
 
     @property
     def data(self):
@@ -608,10 +609,35 @@ class VerifyResult(Result):
         return f"VerifyResult({self.verdict}, variant {self.target}: " + "; ".join(self.reasons[1:4]) + ")"
 
 
-def verify(obj, variant="best", rank=None, id=None, tests="all", n_random=5000, n_mc=5000, seed=0, thresholds=None, data=None, alpha=0.10, wfa=None, pbo_S=16):
+def _ledger_extra(pk, n_own, trials, scope, data):
+    """Trials beyond this sweep's own rows -> (extra, text for the reason line). trials: "ledger" = the trial ledger (qb.ledger: every other sweep / manual entry on the same
+    data; this sweep's own record is excluded, so N_total = own rows + extra = max(rows, ledger N incl. this sweep)); int = max(rows, int); None = off. Data without a
+    fingerprint (qb.verify.grid, dicts, a backtest without data=) matches nothing under scope "data"."""
+    from . import ledger
+    if trials is None:
+        return 0, ""
+    if trials != "ledger":
+        return max(int(trials) - n_own, 0), f"extra trials from trials={int(trials):,}"
+    fp = dict(pk.meta.get("data") or {})
+    if not fp and data is not None and "ts" in getattr(data, "columns", ()):
+        try:
+            ts = data["ts"].dt.epoch("ms").to_numpy()
+            fp = {"first_ts": int(ts[0]), "last_ts": int(ts[-1]), "step_ms": int(np.median(np.diff(ts))), **({"symbol": str(data["symbol"][0])} if "symbol" in data.columns else {})}
+        except Exception:
+            fp = {}
+    if scope == "data" and not (fp.get("symbol") or fp.get("hash")):
+        return 0, ""
+    k = dict(symbol=fp.get("symbol"), step_ms=fp.get("step_ms"), first_ts=fp.get("first_ts"), last_ts=fp.get("last_ts"), scope=scope, exclude_sweep_id=pk.meta.get("id"), data_hash=fp.get("hash"))
+    return ledger.n_trials(**k), f"other trials on {ledger.label(fp.get('symbol'), fp.get('step_ms')) if scope == 'data' else 'any data'} from the ledger"
+
+
+def verify(obj, variant="best", rank=None, id=None, tests="all", n_random=5000, n_mc=5000, seed=0, thresholds=None, data=None, alpha=0.10, wfa=None, pbo_S=16, trials="ledger", ledger_scope="data"):
     """Verify the edge of one variant of a sweep (variant= row index | "best", rank=k (1 = best Sharpe), id=variant id) or of a single
-    qb.backtest (pass data=df for the random tests). tests="all" or a list of TESTS. Returns VerifyResult (qb.show(v) shows the views)."""
+    qb.backtest (pass data=df for the random tests). tests="all" or a list of TESTS. trials="ledger" (default) | None | int: N for the DSR = this sweep's rows + the trials of
+    other sweeps / manual entries on the same data from qb.ledger (ledger_scope="data" | "all"); an int = max(rows, int); None = rows only. Returns VerifyResult (qb.show(v) shows the views)."""
     from .backtest import Backtest
+    if not (trials is None or trials == "ledger" or (isinstance(trials, int) and not isinstance(trials, bool) and trials >= 1)) or ledger_scope not in ("data", "all"):
+        raise ValueError('trials must be "ledger", None or an int >= 1; ledger_scope "data" or "all"')
     pk = _from_backtest(obj, data) if isinstance(obj, Backtest) else _from_obj(obj)
     want = set(TESTS) if tests == "all" else set(tests)
     if bad := want - set(TESTS):
@@ -629,7 +655,10 @@ def verify(obj, variant="best", rank=None, id=None, tests="all", n_random=5000, 
             raise ValueError(f"variant {tgt} has no stored daily returns and no replay is available")
         pk.R, pk.rows = np.vstack([pk.R, pk.replay(tgt)["daily"]]), np.r_[pk.rows, tgt]
     r_i = int(np.flatnonzero(pk.rows == tgt)[0])
-    daily, T, vals, out = pk.R[r_i], {}, {"_n_trials": pk.meta.get("n_trials", 1)}, {}
+    n_sw = pk.meta.get("n_trials", 1)
+    extra, why_extra = _ledger_extra(pk, n_sw, trials, ledger_scope, data)
+    n_tot = n_sw + extra
+    daily, T, vals, out = pk.R[r_i], {}, {"_n_trials": n_tot}, {}
     full = pk.replay(tgt) if pk.replay else None
     vals["psr"] = psr(daily).psr
     T["psr"] = psr(daily)
@@ -637,7 +666,7 @@ def verify(obj, variant="best", rank=None, id=None, tests="all", n_random=5000, 
     n_tr = full["metrics"]["n_trades"] if full else (len(pk.meta["trade_rets"]) if "trade_rets" in pk.meta else tb["n_trades"][tgt] if "n_trades" in tb.columns else np.nan)
     vals["n_trades"] = float(n_tr)
     if sweep and "dsr" in want:
-        T["dsr"] = dsr(daily, pk.meta["n_trials"], sr_trials=s[np.isfinite(s)] / math.sqrt(PPY))
+        T["dsr"] = dsr(daily, n_tot, sr_trials=s[np.isfinite(s)] / math.sqrt(PPY))
         vals["dsr"] = T["dsr"].dsr
     if sweep and "pbo" in want and len(pk.R) > 1:
         T["pbo"] = pbo(pk.R, S=pbo_S, seed=seed)
@@ -694,8 +723,10 @@ def verify(obj, variant="best", rank=None, id=None, tests="all", n_random=5000, 
         if pk.market is not None and "regime" in want:
             T["regimes"] = regimes(daily, pk.market)
     v, reasons, rows = edge_verdict(vals, thresholds, sweep)
+    if extra:  # at most 6 lines: verdict head, the trial line, 4 checks
+        reasons = reasons[:1] + [(f"DSR counts N={n_tot:,} trials: this sweep {n_sw:,} + {extra:,} {why_extra}" if sweep and "dsr" in want else f"{extra:,} {why_extra}: this backtest is one pick out of {n_tot:,}, and a single backtest cannot be deflated")] + reasons[1:5]
     tid = int(tb["id"][tgt]) if "id" in tb.columns else tgt
-    info = {"params": {k: tb[k][tgt] for k in pk.params}, "sharpe": float(s[tgt]), "n_trials": pk.meta.get("n_trials", 1), "days": len(daily), "dates": pk.dates}
+    info = {"params": {k: tb[k][tgt] for k in pk.params}, "sharpe": float(s[tgt]), "n_trials": n_sw, "n_trials_sweep": n_sw, "n_trials_ledger_extra": extra, "n_trials_total": n_tot, "days": len(daily), "dates": pk.dates}
     res = VerifyResult(T, v, reasons, rows, tid, sweep, info)
     _heat(res, pk)
     return res
@@ -720,7 +751,7 @@ def _hist_marker(t, title):
 def _(v):
     t = v.tests
     col = {"PASS": "gain", "WARN": "amber", "FAIL": "loss"}[v.verdict]
-    m = {"Verdict": {"value": v.verdict, "color": col}, "Variant": str(v.target), "Sharpe": f"{v.info['sharpe']:.2f}", "Trials": f"{v.info['n_trials']:,}", "PSR": f"{t['psr'].psr:.2f}"}
+    m = {"Verdict": {"value": v.verdict, "color": col}, "Variant": str(v.target), "Sharpe": f"{v.info['sharpe']:.2f}", "Trials": f"{v.info['n_trials']:,}" + (f" + {v.info['n_trials_ledger_extra']:,} ledger = {v.info['n_trials_total']:,}" if v.info["n_trials_ledger_extra"] else ""), "PSR": f"{t['psr'].psr:.2f}"}
     if "dsr" in t:
         m["DSR"] = f"{t['dsr'].dsr:.2f}"
     if "pbo" in t:

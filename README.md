@@ -86,7 +86,7 @@ empty, Qubit goes into a `qubit-<version>` subfolder and nothing is overwritten.
 | **Data** | Binance Vision public files (free, no key, UTC) stored as Parquet; checksum-verified, resumable | `qb.pull`, `qb.load`, `qb.sql` |
 | **Research** | Indicators, statistical tests with confidence intervals, day / event / seasonality studies, the same test on many coins, backtest and performance, a look-ahead check for your own signals | `qb.ta`, `qb.stats`, `qb.study`, `qb.across`, `qb.backtest`, `qb.perf`, `qb.check_lookahead` |
 | **Sweep** | numba engine, 100k+ variants, resumable result store, replay of any variant | `qb.sweep`, `qb.kernel` |
-| **Verify** | Deflated Sharpe, PBO, random-timing nulls, Monte Carlo, walk-forward, FDR, SPA; a plain verdict with reasons | `qb.verify` |
+| **Verify** | Deflated Sharpe (counts every sweep you ran on the same data via a trial ledger), PBO, random-timing nulls, Monte Carlo, walk-forward, FDR, SPA; a plain verdict with reasons | `qb.verify`, `qb.ledger` |
 | **Charts** | 120+ chart types (Plotly, ECharts, D3, maps), editable in the Output panel | `qb.chart("?")` |
 | **Editor** | Monaco with Ruff diagnostics and format, Jedi completion, snippets | `Run` / `Ctrl+Enter` |
 | **Session** | `# %%` cells with variables kept between runs | `examples/session_demo.py` |
@@ -160,7 +160,8 @@ derived. Delisted symbols are kept to avoid survivorship bias.
 - One symbol per sweep; no portfolio backtests. Crypto data only, from one provider (Binance Vision).
 - No live data, order execution or broker connections.
 - Single local user: the server listens on 127.0.0.1 only and is not meant to be exposed to a network.
-- `qb.verify` lowers the chance of fooling yourself; it cannot prove an edge will persist.
+- `qb.verify` lowers the chance of fooling yourself; it cannot prove an edge will persist. The trial ledger only counts sweeps run with `qb.sweep`
+  and trials you log with `qb.ledger.add`; looks you never logged are not in N.
 - The Windows terminal (ConPTY) is tested by hand, not in automated tests.
 
 Requirements: Windows 10+, macOS or Linux; a modern Chromium, Firefox or Safari browser; about 600 MB of disk for the environment (more

@@ -16,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import engine, jit
+from . import engine, jit, ledger
 from .engine import DAY, METRICS
 from .result import Result
 
@@ -289,6 +289,7 @@ def sweep(strat, data, grid=None, space=None, n=None, where=None, risk=None, cos
         print(f"bench: {nv:,} variants x {len(o):,} bars in {sec:.2f}s = {nv / sec:,.0f} variants/s on {out['threads']} thread(s)" + ("" if jit.HAVE else " (QB_NOJIT / no numba: pure Python, not representative)"))
         __import__("shutil").rmtree(path, ignore_errors=True)
         return out
+    ledger.record_sweep(sid, name, f.__name__, fp, nv, engine.VERSION)  # trial ledger: once per sweep id (not for bench, not for a loaded finished sweep, not again on resume)
     # resumable state: chunks.json (atomic) says which chunks / returns rows are final; memmaps are flushed BEFORE it is rewritten
     cj = path / "chunks.json"
     st = json.loads(cj.read_text("utf-8")) if cj.exists() else {"cs": int(os.environ.get("QB_SWEEP_CHUNK") or np.clip(vps * 1.5, 1000, 20000)), "done": [], "ret_done": 0, "elapsed": 0.0, "started": time.time()}
