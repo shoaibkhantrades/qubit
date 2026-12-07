@@ -167,6 +167,14 @@ def _src(f, seen=None) -> str:
     return s
 
 
+def _mf(sid, name, f, fp):
+    try:
+        from . import manifest
+        manifest.note("sweep", id=sid, name=name, kernel=f.__name__, rows=fp["rows"], data_hash=fp["hash"])
+    except Exception:
+        pass  # the manifest must never fail a sweep
+
+
 def _h(obj) -> str:
     return hashlib.blake2s(json.dumps(obj, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
@@ -335,6 +343,7 @@ def sweep(strat, data, grid=None, space=None, n=None, where=None, risk=None, cos
     ctx = {"f": strat, "k": len(kparams), "arr": arr, "fr": fr, "liq": lq, "slip": slip}
     if (path / "meta.json").exists() and json.loads((path / "meta.json").read_text("utf-8")).get("finished"):
         print(f"sweep {sid}: already complete, loaded from {path}")
+        _mf(sid, name, f, fp)
         return SweepResult(path, json.loads((path / "meta.json").read_text("utf-8")), ctx)
     path.mkdir(parents=True, exist_ok=True)
     shown = bool(os.environ.get("QB_RUN_DIR"))
@@ -374,6 +383,7 @@ def sweep(strat, data, grid=None, space=None, n=None, where=None, risk=None, cos
         print(f"bench: {nv:,} variants x {len(o):,} bars in {sec:.2f}s = {nv / sec:,.0f} variants/s on {out['threads']} thread(s)" + ("" if jit.HAVE else " (QB_NOJIT / no numba: pure Python, not representative)"))
         __import__("shutil").rmtree(path, ignore_errors=True)
         return out
+    _mf(sid, name, f, fp)  # reproducibility manifest: the run says which sweep it used (idempotent by id)
     ledger.record_sweep(sid, name, f.__name__, fp, nv, engine.VERSION)  # trial ledger: once per sweep id (not for bench, not for a loaded finished sweep, not again on resume)
     # resumable state: chunks.json (atomic) says which chunks / returns rows are final; memmaps are flushed BEFORE it is rewritten
     cj = path / "chunks.json"
@@ -619,6 +629,7 @@ def sweep_load(name_or_id, strat=None, data=None, funding=None, slippage=None):
                               "the slippage differs from the one this sweep was run with (mean / max / hash): replay would not match its table") if meta.get("slippage") else
                              "this sweep was run without per-bar slippage: replaying it with slippage= would not match its table")
         ctx = {"f": strat, "k": len(meta["kparams"]), "arr": arr, "fr": fr, "liq": meta.get("liquidation"), "slip": slip}  # the liquidation model comes from meta.json
+    _mf(meta["id"], meta.get("name"), types.SimpleNamespace(__name__=meta.get("kernel", "")), meta["data"])
     return SweepResult(path, meta, ctx)
 
 

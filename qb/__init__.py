@@ -11,18 +11,19 @@ from .show import clear, d3, echarts, html, image, metrics, plot, progress, show
 
 
 _RESEARCH = {"perf": ("perf", None), "backtest": ("backtest", None), "charts": ("charts", None), "chart": ("charts", "draw"), "trades": ("trades", None), "ta": ("ta", None), "stats": ("stats", None), "study": ("study", None), "across": ("study", "across"),
-             "view": ("result", "view"), "verify": ("verify", None), "check_lookahead": ("lookahead", "check_lookahead"), "sweep": ("sweep", None), "sweeps": ("sweep", "sweeps"), "sweep_load": ("sweep", "sweep_load"), "ledger": ("ledger", None), "costs": ("costs", None), "size": ("size", None),
+             "view": ("result", "view"), "verify": ("verify", None), "check_lookahead": ("lookahead", "check_lookahead"), "sweep": ("sweep", None), "sweeps": ("sweep", "sweeps"), "sweep_load": ("sweep", "sweep_load"), "ledger": ("ledger", None), "manifest": ("manifest", None), "seed": ("manifest", "seed"), "costs": ("costs", None), "size": ("size", None),
              "kernel": ("jit", "njit"), "nb": ("nb", None), "engine": ("engine", None),
              "Result": ("result", "Result"), "Perf": ("perf", "Perf"), "Backtest": ("backtest", "Backtest")}
 
 
 if TYPE_CHECKING:  # static analysis only (Jedi in the editor, pyright, mypy): mirrors the lazy table above; tests/test_lang.py keeps the two in sync
-    from . import charts, costs, data, engine, ledger, nb, size, stats, study, ta, trades  # noqa: F401
+    from . import charts, costs, data, engine, ledger, manifest, nb, size, stats, study, ta, trades  # noqa: F401
     from .backtest import Backtest, backtest  # noqa: F401
     from .charts import draw as chart  # noqa: F401
     from .data import load, pull, sql, update  # noqa: F401
     from .jit import njit as kernel  # noqa: F401
     from .lookahead import check_lookahead  # noqa: F401
+    from .manifest import seed  # noqa: F401
     from .perf import Perf, perf  # noqa: F401
     from .result import Result, view  # noqa: F401
     from .study import across  # noqa: F401

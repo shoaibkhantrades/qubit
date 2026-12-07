@@ -9,7 +9,10 @@ def load(symbol, interval="1m", market="spot", start=None, end=None, kind="kline
     bar; fill='ffill' creates it: OHLC = previous close, volume 0). kind='funding' (market um|cm): ts funding_rate [funding_interval_hours];
     kind='metrics' (um): ts + open-interest / long-short columns. columns=[...] selects (ts always kept)."""
     from . import store
-    return store.load(symbol, interval, market, start, end, kind, lazy, columns, fill, provider)
+    df = store.load(symbol, interval, market, start, end, kind, lazy, columns, fill, provider)
+    from .. import manifest as _m
+    _m.frame(df, symbol, interval, market, kind)  # reproducibility manifest (never raises)
+    return df
 
 
 def pull(symbols, interval="1m", market="spot", kinds=("klines",), start=None, end=None, workers=6, dry_run=False, progress=None):
