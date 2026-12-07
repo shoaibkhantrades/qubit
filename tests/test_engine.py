@@ -137,3 +137,79 @@ def test_jit_equals_python_mode_when_numba_present():
     a = engine.simulate(kj, 2, arr, (8, 30), (0.02, 0.04, 0.03, 40), bps=5.0)
     b = engine.simulate(k, 2, arr, (8, 30), (0.02, 0.04, 0.03, 40), bps=5.0)  # plain python kernel, jitted _sim
     assert all(a["metrics"][m] == pytest.approx(b["metrics"][m], nan_ok=True) for m in engine.METRICS)
+
+
+# ---------------- Q3a: funding in the engine ----------------
+
+def _sma_k(o, h, l, c, v, ts, a, b):  # plain Python kernel (simulate calls it directly)
+    f, s = nb.sma(c, a), nb.sma(c, b)
+    return np.where(f > s, 1.0, -1.0)
+
+
+def _fund(ts, ks, rate, jitter=1):
+    """funding frame with an event 1 ms after the open of each bar in ks (real stamps carry ms jitter)"""
+    return pl.DataFrame({"ts": pl.Series(np.asarray(ts)[ks] + jitter).cast(pl.Datetime("ms", "UTC")), "funding_rate": rate})
+
+
+@pytest.mark.parametrize("fixed", [False, True])
+def test_funding_zeros_is_bit_identical_to_no_funding(fixed):
+    """fr = zeros (and no fr at all) run the old arithmetic: bar returns, positions, trades, daily returns and metrics are the same numbers."""
+    df = make(1500, 11)
+    arr = engine.arrays(df)
+    risk = (0.02, 0.04, 0.03, 40)
+    a = engine.simulate(_sma_k, 2, arr, (8, 30), risk, bps=5.0, lev=3.0, fixed=fixed)
+    b = engine.simulate(_sma_k, 2, arr, (8, 30), risk, bps=5.0, lev=3.0, fixed=fixed, fr=np.zeros(len(arr[0])))
+    for k in ("pos", "x", "ret", "trades", "daily"):
+        assert np.array_equal(a[k], b[k]), k
+    assert np.array_equal(list(a["metrics"].values()), list(b["metrics"].values()), equal_nan=True)
+    assert a["gross"] == b["gross"] and a["costs"] == b["costs"] and a["funding"] == b["funding"] == 0.0
+    P, R = np.array([[8.0, 30.0], [5.0, 20.0]]), np.tile(np.array(risk, float), (2, 1))  # the chunk runner: no fr == zeros(n)
+    o, h, l, c, v, ts = arr
+    nd = int(ts[-1] // engine.DAY - ts[0] // engine.DAY + 1)
+    run, M0, M1 = engine.make_chunk(jit.njit(_sma_k) if jit.HAVE else _sma_k, 2), np.zeros((2, 13)), np.zeros((2, 13))
+    run(o, h, l, c, v, ts, ts[0] // engine.DAY, nd, P, R, 1, 5e-4, 3.0, fixed, False, M0, np.zeros((1, 1), np.float32))
+    run(o, h, l, c, v, ts, ts[0] // engine.DAY, nd, P, R, 1, 5e-4, 3.0, fixed, False, M1, np.zeros((1, 1), np.float32), np.zeros(len(o)))
+    assert np.array_equal(M0, M1, equal_nan=True)
+
+
+@pytest.mark.parametrize("sizing", ["compound", "fixed"])
+@pytest.mark.parametrize("side", [1.0, -1.0])
+def test_funding_equals_backtest_on_bar_boundaries(side, sizing):
+    """Constant position, leverage 3, funding events on bar boundaries (+1 ms jitter): engine == qb.backtest(price="open") in bar returns, equity, costs and funding total.
+    (Events strictly INSIDE a bar are assigned to the next bar by the engine, to the previous bar by qb.backtest: documented, not compared.)"""
+    df = make(1500, 3)
+    n, arr = df.height, engine.arrays(df)
+    ts = arr[5]
+    ks = np.arange(8, n, 8)
+    rate = 3e-4 * np.sin(np.arange(len(ks)) * 1.3) + 1e-4
+    F = _fund(ts, ks, rate)
+    bt = qb.backtest(df, position=np.full(n, side), price="open", delay=1, fee_bps=4, slippage_bps=1, leverage=3, sizing=sizing, funding=F)
+    fr = engine.funding_array(ts, F["ts"].dt.epoch("ms").to_numpy(), F["funding_rate"].to_numpy())
+    r = engine.simulate(lambda *a: np.full(n, side), 0, arr, (), bps=5.0, lev=3.0, fixed=sizing == "fixed", fr=fr)
+    assert abs(bt.costs["funding"]) > 1e-4 and r["funding"] == pytest.approx(bt.costs["funding"], abs=1e-12)
+    assert np.allclose(r["ret"], bt.returns["ret"].to_numpy(), atol=1e-12, rtol=0)
+    eq = 10_000 * (np.cumsum(r["ret"]) + 1 if sizing == "fixed" else np.cumprod(1 + r["ret"]))
+    assert eq[-1] == pytest.approx(bt.equity["equity"][-1], rel=1e-12) and r["costs"] == pytest.approx(bt.costs["costs"], abs=1e-12) and r["gross"] == pytest.approx(bt.costs["gross"], abs=1e-12)
+    flat = engine.simulate(lambda *a: np.full(n, side), 0, arr, (), bps=5.0, lev=3.0, fixed=sizing == "fixed")
+    assert not np.allclose(flat["ret"], r["ret"], atol=1e-9) and flat["funding"] == 0.0  # funding really moved the returns
+    assert r["funding"] == pytest.approx(-side * 3.0 * rate.sum(), abs=1e-12)  # longs pay a positive rate, shorts receive it (-pos x lev x rate)
+
+
+def test_funding_assignment_rule_and_ignored_events():
+    df = make(400, 6)
+    ts = engine.arrays(df)[5]
+    step = int(np.median(np.diff(ts)))
+    ev = np.array([ts[0] - step, ts[0], ts[3] + 1, ts[5] - 1000, ts[5] + 400, ts[7] + step // 2, ts[-1], ts[-1] + 1000, ts[-1] + step], float)
+    rate = np.arange(1, len(ev) + 1) * 1e-4
+    fr, ign = engine.funding_array(ts, ev, rate, count=True)
+    # rounded to the second: ts[3]+1 ms -> bar 3; ts[5]-1 s -> bar 5; ts[5]+0.4 s -> bar 5; half a step after bar 7 -> bar 8 (first bar with ts >= e); the last bar's own event counts
+    assert np.flatnonzero(fr).tolist() == [3, 5, 8, len(ts) - 1] and fr[5] == pytest.approx(4e-4 + 5e-4) and ign == 4  # ignored: before ts[0], at ts[0], after the last bar (+1 s) and at last + step
+    assert np.array_equal(engine.funding_array(ts, ev, rate), fr)
+    pos = np.ones(len(ts))
+    base = engine.simulate(lambda *a: pos, 0, engine.arrays(df), ())
+    out = engine.simulate(lambda *a: pos, 0, engine.arrays(df), (), fr=engine.funding_array(ts, ev[[0, 1, 7, 8]], rate[[0, 1, 7, 8]]))
+    assert out["funding"] == 0.0 and np.array_equal(out["ret"], base["ret"])  # only ignored events: nothing changes
+    inside = engine.simulate(lambda *a: pos, 0, engine.arrays(df), (), fr=engine.funding_array(ts, ev[[2, 3]], rate[[2, 3]]))
+    assert inside["funding"] == pytest.approx(-(rate[2] + rate[3]))  # long, lev 1: paid by the position held at the event
+    with pytest.raises(ValueError, match="bars"):
+        engine.simulate(lambda *a: pos, 0, engine.arrays(df), (), fr=np.zeros(5))

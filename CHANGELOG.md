@@ -7,6 +7,15 @@ All notable changes. Versions follow [semver](https://semver.org); the version l
 
 ### Added
 
+- **Funding in the sweep engine** (Q3a): `qb.sweep(..., funding=frame)` (`ts` + `funding_rate`, as `qb.load(kind="funding")`) charges perpetual funding to the
+  held position: longs pay a positive rate. Events are rounded to the second and belong to the first bar with `ts >= e`; the position held through the
+  previous candle pays `-position x leverage x rate` in the same return leg as the gross candle return (`engine.funding_array`; `engine.simulate(..., fr=)`
+  also returns `"funding"`). Events before the first bar or after the last are ignored and counted (`meta["funding_ignored"]`). The funding fingerprint
+  is part of the sweep id and of `meta.json` only when `funding=` is given, so existing sweep ids and every result without funding are unchanged
+  (`engine.VERSION` stays `"1"`; no-funding numbers are bit-identical). `qb.sweep_load(..., funding=)` needs the same frame to replay and raises when
+  it is missing or different. `SweepResult.replay` carries the total in `bt.costs["funding"]`. `qb.verify`: cost / delay stress replays keep applying
+  funding; `Test.funding` and `v.info["funding"]` say yes/no; the random tests include it. No threshold or verdict change. `qb.backtest` is unchanged and
+  agrees with the engine for events on bar boundaries (it books an event inside a bar one bar earlier: documented in the Research library).
 - **Trial ledger** (Q2): `qb.ledger`, an append-only `trials.jsonl` in the sweep store folder. Every new `qb.sweep` adds one record (once per sweep id: loading a
   finished sweep, resuming an already recorded one and `bench=True` add nothing); `qb.ledger.add(n, note, symbol=None, step_ms=None)` logs trials made by hand;
   `qb.ledger.table()`, `n_trials(...)` (scope `"data"` = same symbol or data hash, same step, overlapping period; `"all"`) and `summary(...)` read it.

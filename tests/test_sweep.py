@@ -289,3 +289,115 @@ def test_min_trades_ranking_and_warning(done):
         done.best(min_trades=10 ** 9)
     card = next(v for v in done.views() if v["name"] == "best_params")["_v"].fn(done)
     assert ("Warning" in card) == (done.best()["n_trades"] < 30)
+
+
+# ---------------- Q3a: funding in the sweep ----------------
+
+def _fund_frame(df, step=4, off=5, jitter=1):
+    """events 1 ms after every `step`-th bar open + one before the first bar and one after the last bar + a step (both ignored)"""
+    t = df["ts"].dt.epoch("ms").to_numpy().astype(np.int64)
+    ks = np.arange(off, len(t), step)
+    ts = np.r_[t[0] - 3_600_000, t[ks] + jitter, t[-1] + 6 * 3_600_000]
+    rate = np.r_[1e-4, 1e-4 * ((ks % 5) - 2.0) + 3e-5, 1e-4]
+    return pl.DataFrame({"ts": pl.Series(ts).cast(pl.Datetime("ms", "UTC")), "funding_rate": rate})
+
+
+def _int_arrays(n=400):  # integer-exact bars: the same on every platform, so the golden ids below are stable
+    i = np.arange(n, dtype=np.float64)
+    c = 100.0 + (i * 7919.0) % 13.0
+    o = np.r_[c[0], c[:-1]]
+    return o, np.maximum(o, c) + 1.0, np.minimum(o, c) - 1.0, c, np.ones(n), 1_600_000_000_000 + np.arange(n, dtype=np.int64) * 3_600_000
+
+
+def test_sweep_ids_without_funding_unchanged(store):
+    """Golden ids computed with the sweep code BEFORE funding existed (they depend on the source text of `sma_x` above: do not edit that kernel)."""
+    a = qb.sweep(sma_x, _int_arrays(), {"fast": [3, 4], "slow": [12, 16]}, name="gold1")
+    assert a.meta["id"] == "7ec9bae011d9" and "funding" not in a.meta and "funding_ignored" not in a.meta
+    b = qb.sweep(sma_x, _int_arrays(), {"fast": [3, 4], "slow": [12, 16]}, risk={"sl_pct": [None, 0.02]}, leverage=2.0, sizing="fixed", name="gold2")
+    assert b.meta["id"] == "6b2fd7f4d9dc"
+
+
+def test_sweep_with_funding_id_store_and_replay(store, monkeypatch):
+    shown = []
+    real_show = qb.show
+    monkeypatch.setattr(qb, "show", lambda rows, *a, **k: (shown.append(rows) if isinstance(rows, dict) else None, real_show(rows, *a, **k))[1])
+    g = {"fast": [3, 4, 6], "slow": [12, 16]}
+    F = _fund_frame(DF)
+    a = qb.sweep(sma_x, DF, g, name="nofund")
+    assert not any("Funding" in r for r in shown)
+    shown.clear()
+    b = qb.sweep(sma_x, DF, g, name="fund", funding=F)
+    assert any("Funding" in r for r in shown)  # the progress card says so
+    assert a.meta["id"] != b.meta["id"] and "funding" not in a.meta
+    fp = b.meta["funding"]
+    assert set(fp) == {"rows", "first_ts", "last_ts", "hash"} and fp["rows"] == F.height and b.meta["funding_ignored"] == 2
+    assert qb.sweep(sma_x, DF, g, name="fund", funding=F.lazy()).path == b.path  # same call (LazyFrame too) = same id, loaded
+    assert qb.sweep(sma_x, DF, g, name="fund2", funding=F.with_columns(funding_rate=pl.col("funding_rate") * 2)).meta["id"] != b.meta["id"]
+    ta, tb = a.table.collect(), b.table.collect()
+    assert not np.allclose(ta["total_return"].to_numpy(), tb["total_return"].to_numpy())  # funding changed the numbers
+    for i in (0, 3, 5):  # replay == table row == stored returns, with funding
+        r = b.replay_fn(i)
+        assert r["metrics"]["sharpe"] == pytest.approx(tb["sharpe"][i], rel=1e-9, nan_ok=True) and np.allclose(b.returns[i], r["daily"], atol=1e-6)
+    bt = b.replay(id=0)
+    assert bt.costs["funding"] == pytest.approx(b.replay_fn(0)["funding"]) and abs(bt.costs["funding"]) > 1e-6 and any("funding included" in n for n in bt.notes)
+    assert a.replay(id=0).costs["funding"] == 0.0 and any("no funding" in n for n in a.replay(id=0).notes)
+    # sweep_load: the funding frame is part of the replay contract
+    with pytest.raises(ValueError, match="funding"):
+        qb.sweep_load("fund", sma_x, DF)
+    with pytest.raises(ValueError, match="differs"):
+        qb.sweep_load("fund", sma_x, DF, funding=F.head(F.height - 1))
+    with pytest.raises(ValueError, match="without funding"):
+        qb.sweep_load("nofund", sma_x, DF, funding=F)
+    with pytest.raises(ValueError, match="strat"):
+        qb.sweep_load("fund", funding=F)
+    l = qb.sweep_load("fund", sma_x, DF, funding=F)
+    assert l.replay(id=0).costs["funding"] == pytest.approx(bt.costs["funding"]) and qb.sweep_load("nofund", sma_x, DF).replay(id=0).costs["funding"] == 0.0
+    # validation
+    for bad, msg in ((F.drop("funding_rate"), "columns"), (F.reverse(), "sorted"), (F.with_columns(funding_rate=pl.lit(float("nan"))), "finite"), (F.head(0), "row")):
+        with pytest.raises(ValueError, match=msg):
+            qb.sweep(sma_x, DF, g, funding=bad, bench=True)
+
+
+def test_sweep_with_funding_resume(store, monkeypatch):
+    kw = dict(grid=GRID, risk={"sl_pct": [None, 0.03]}, funding=_fund_frame(DF), name="fres")
+    ref = qb.sweep(sma_x, DF, **kw)
+    clean = pl.read_parquet(ref.path / "variants.parquet")
+    import shutil
+    shutil.rmtree(ref.path)
+    real, calls = engine.make_chunk, [0]
+
+    def flaky(f, k):
+        run = real(f, k)
+
+        def go(*a):
+            calls[0] += 1
+            if calls[0] == 2 + 3:  # 2 timing probes + chunks 0 and 1 are saved, the 5th call is "Stop"
+                raise KeyboardInterrupt
+            return run(*a)
+        return go
+    monkeypatch.setattr(sw_mod.engine, "make_chunk", flaky)
+    with pytest.raises(KeyboardInterrupt, match="chunks saved"):
+        qb.sweep(sma_x, DF, **kw)
+    assert json.loads((ref.path / "chunks.json").read_text("utf-8"))["done"] == [0, 1]
+    monkeypatch.setattr(sw_mod.engine, "make_chunk", real)
+    again = qb.sweep(sma_x, DF, **kw)
+    assert again.path == ref.path and pl.read_parquet(again.path / "variants.parquet").equals(clean)
+    R = np.load(again.path / "returns.npy")
+    assert all(np.allclose(R[i], again.replay_fn(i)["daily"], atol=1e-6) for i in (0, 25, 59)) and again.replay_fn(0)["funding"] != 0.0
+
+
+def test_replay_fn_funding_reaches_verify_cost_and_delay_stress(store):
+    g = {"fast": [3, 4, 6], "slow": [12, 16]}
+    F = _fund_frame(DF)
+    a, b = qb.sweep(sma_x, DF, g, name="nf"), qb.sweep(sma_x, DF, g, name="wf", funding=F)
+    r1, r2 = b.replay_fn(0), b.replay_fn(0, mult=2.0)
+    assert r1["funding"] != 0.0 and r2["costs"] == pytest.approx(2 * r1["costs"]) and r2["funding"] == pytest.approx(r1["funding"])  # cost x2 changes costs, funding stays
+    assert np.isfinite(b.replay_fn(0, d=2)["funding"])  # the delay stress keeps applying funding to the (later) position
+    kw = dict(tests=["robust", "random"], n_random=50, n_mc=50)
+    vb, va = qb.verify(b, **kw), qb.verify(a, **kw)
+    assert vb.info["funding"] is True and vb.tests["cost_stress"].funding is True and vb.tests["delay"].funding is True
+    assert va.info["funding"] is False and va.tests["cost_stress"].funding is False
+    # stress x1 is the replay with funding: it equals the sweep's own (funding) Sharpe of the target variant, and differs from the no-funding sweep's
+    assert vb.tests["cost_stress"].sharpe[0] == pytest.approx(vb.info["sharpe"], rel=1e-9) and va.tests["cost_stress"].sharpe[0] == pytest.approx(va.info["sharpe"], rel=1e-9)
+    assert vb.tests["cost_stress"].sharpe[1] != vb.tests["cost_stress"].sharpe[0]  # the stress itself still moves
+    assert qb.verify(b.path, tests=["robust"], n_random=50, n_mc=50).info["funding"] is True  # a bare store folder knows from meta.json (no replay there)

@@ -690,7 +690,8 @@ def verify(obj, variant="best", rank=None, id=None, tests="all", n_random=5000, 
         o = pk.meta["o"]
         lev, bps = pk.meta.get("lev", 1.0), pk.meta.get("bps", 0.0) / 1e4 * pk.meta.get("lev", 1.0)
         ts = pk.meta["ts"]
-        bars = (np.r_[0.0, o[1:] / o[:-1] - 1] * lev, full["x"], bps, 365 * 86_400_000 / float(np.median(np.diff(ts))))
+        fr = pk.meta.get("fr")  # funding per bar (qb.sweep with funding=): bar k books -x[k-1] x lev x fr[k], linear in the held position like the price move, so it folds into g
+        bars = ((np.r_[0.0, o[1:] / o[:-1] - 1] - (0.0 if fr is None else fr)) * lev, full["x"], bps, 365 * 86_400_000 / float(np.median(np.diff(ts))))
     if "random" in want:
         if bars is not None:
             g, x, bps, ppy = bars
@@ -712,8 +713,9 @@ def verify(obj, variant="best", rank=None, id=None, tests="all", n_random=5000, 
         if pk.replay is not None:
             cs = [(m, pk.replay(tgt, mult=m)["metrics"]) for m in (1, 2, 3, 5)]
             dl = [(d, pk.replay(tgt, d=d)["metrics"]) for d in (1, 2, 3)]
-            T["cost_stress"] = Test(test="cost_stress", mult=[m for m, _ in cs], sharpe=[x["sharpe"] for _, x in cs], total_return=[x["total_return"] for _, x in cs])
-            T["delay"] = Test(test="delay", delay=[d for d, _ in dl], sharpe=[x["sharpe"] for _, x in dl], total_return=[x["total_return"] for _, x in dl])
+            fund = pk.meta.get("fr") is not None  # the replay re-applies the sweep's funding at every cost multiple / delay
+            T["cost_stress"] = Test(test="cost_stress", mult=[m for m, _ in cs], sharpe=[x["sharpe"] for _, x in cs], total_return=[x["total_return"] for _, x in cs], funding=fund)
+            T["delay"] = Test(test="delay", delay=[d for d, _ in dl], sharpe=[x["sharpe"] for _, x in dl], total_return=[x["total_return"] for _, x in dl], funding=fund)
             vals["cost_x2_sharpe"], vals["delay2_sharpe"] = T["cost_stress"].sharpe[1], T["delay"].sharpe[1]
         elif bars is not None:  # single backtest: bar-level replay (cost is linear in position change; delay shifts the executed position)
             g, x, bps, ppy = bars
@@ -726,7 +728,7 @@ def verify(obj, variant="best", rank=None, id=None, tests="all", n_random=5000, 
     if extra:  # at most 6 lines: verdict head, the trial line, 4 checks
         reasons = reasons[:1] + [(f"DSR counts N={n_tot:,} trials: this sweep {n_sw:,} + {extra:,} {why_extra}" if sweep and "dsr" in want else f"{extra:,} {why_extra}: this backtest is one pick out of {n_tot:,}, and a single backtest cannot be deflated")] + reasons[1:5]
     tid = int(tb["id"][tgt]) if "id" in tb.columns else tgt
-    info = {"params": {k: tb[k][tgt] for k in pk.params}, "sharpe": float(s[tgt]), "n_trials": n_sw, "n_trials_sweep": n_sw, "n_trials_ledger_extra": extra, "n_trials_total": n_tot, "days": len(daily), "dates": pk.dates}
+    info = {"params": {k: tb[k][tgt] for k in pk.params}, "sharpe": float(s[tgt]), "n_trials": n_sw, "n_trials_sweep": n_sw, "n_trials_ledger_extra": extra, "n_trials_total": n_tot, "days": len(daily), "dates": pk.dates, "funding": bool(pk.meta.get("funding")) or pk.meta.get("fr") is not None}  # funding included in the sweep's returns / replay
     res = VerifyResult(T, v, reasons, rows, tid, sweep, info)
     _heat(res, pk)
     return res
@@ -856,13 +858,13 @@ def _(v):
 @view("cost_stress", tab="Robustness", result="verify", needs={"cost_stress": True}, title="Cost stress")
 def _(v):
     c = v.tests["cost_stress"]
-    return _ch().line([f"x{m}" for m in c.mult], {"Sharpe": c.sharpe}, mode="lines+markers", xtitle="cost multiplier", ytitle="Sharpe")
+    return _ch().line([f"x{m}" for m in c.mult], {"Sharpe": c.sharpe}, mode="lines+markers", xtitle="cost multiplier", ytitle="Sharpe (funding " + ("included" if getattr(c, "funding", False) else "not included") + ")")
 
 
 @view("delay", tab="Robustness", result="verify", needs={"delay": True}, title="Execution delay")
 def _(v):
     d = v.tests["delay"]
-    return _ch().bar([f"delay {k}" for k in d.delay], {"Sharpe": d.sharpe}, ytitle="Sharpe")
+    return _ch().bar([f"delay {k}" for k in d.delay], {"Sharpe": d.sharpe}, ytitle="Sharpe (funding " + ("included" if getattr(d, "funding", False) else "not included") + ")")
 
 
 @view("years", tab="Robustness", result="verify", needs={"years": 1}, title="Year by year")

@@ -1,7 +1,8 @@
 """qb.engine: the sweep engine core (numba). One strategy variant = signal kernel -> target position per bar -> `_sim` -> daily returns + streaming
 metrics. Semantics are documented in docs/CLAUDE.md "Sweep engine". Position x[k] is executed at the OPEN of bar k from the target the kernel
 computed at the CLOSE of bar k-delay; the candle k-1 return (open[k-1] -> open[k], booked at bar k exactly like qb.backtest price="open") is earned
-by the position executed at open[k-1]. Intrabar SL/TP/trailing act on that candle's high/low. Everything here is plain loops over float64 arrays."""
+by the position executed at open[k-1]. Intrabar SL/TP/trailing act on that candle's high/low. Perpetual FUNDING (optional `fr` array, see `funding_array`) is paid
+by the same position `xp` and booked in the same closing-leg return as gross. Everything here is plain loops over float64 arrays."""
 import math
 
 import numpy as np
@@ -12,6 +13,20 @@ DAY = 86_400_000
 VERSION = "1"  # bump when engine semantics change: it is part of the sweep id
 METRICS = ("total_return", "cagr", "vol", "sharpe", "sortino", "max_dd", "calmar", "n_trades", "win_rate", "profit_factor", "avg_trade", "exposure", "turnover")
 MAX_PARAMS = 8
+_NOFR = np.zeros(1)  # "no funding" marker for _sim (length != n)
+
+
+def funding_array(ts_ms, f_ts_ms, f_rate, count=False):
+    """Funding events -> rate per bar `fr` (float64, len n). Convention (docs/CLAUDE.md "Sweep engine"): event times are rounded to the second (real stamps carry ms
+    jitter); an event belongs to the FIRST bar k with ts[k] >= e (searchsorted "left") and is paid by the position held at that instant = `xp` at bar k (held through candle k-1,
+    before the execution at the open of k), so bar k books -xp x lev x fr[k] (longs pay a positive rate). Events at or before ts[0] (no position yet), after the last bar and
+    from the last bar + one median step on (no bar to book them on) are ignored; count=True also returns how many."""
+    ts, n = np.asarray(ts_ms, np.int64), len(ts_ms)
+    fts, rate = np.rint(np.asarray(f_ts_ms, np.float64) / 1000.0) * 1000.0, np.asarray(f_rate, np.float64)
+    ix = np.searchsorted(ts, fts, side="left")
+    ok = (fts > ts[0]) & (fts < ts[-1] + np.median(np.diff(ts))) & (ix < n)
+    fr = np.bincount(ix[ok], weights=rate[ok], minlength=n)
+    return (fr, int((~ok).sum())) if count else fr
 
 
 @njit
@@ -83,10 +98,12 @@ def _summary(daily, fixed, ntr, nwin, gp, gl, tsum, expo, nbars, turn, m):
 
 
 @njit
-def _sim(pos, o, h, l, ts, day0, delay, bps, lev, fixed, sl, tp, tr, mh, daily, m, full, rb, xb, trs, acc):
+def _sim(pos, o, h, l, ts, day0, delay, bps, lev, fixed, sl, tp, tr, mh, daily, m, full, rb, xb, trs, acc, fr):
     """Simulate ONE variant. `daily` (nd, zeros) receives the daily returns, `m` (13) the metrics. full=True also fills rb (bar returns),
-    xb (position after execution), trs (one row per trade: entry bar, exit bar, side, entry px, exit px, fee, ret) and acc = [gross, costs]."""
+    xb (position after execution), trs (one row per trade: entry bar, exit bar, side, entry px, exit px, fee, ret) and acc = [gross, costs, funding].
+    `fr` = funding rate per bar (funding_array) or any array of length != n (e.g. zeros(1)) = no funding: that path runs the old arithmetic unchanged."""
     n = len(o)
+    hasf = len(fr) == n
     cost = lev * bps
     xp, ep, ext, tl, tf, dr, latch, turn, gp, gl, tsum = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
     held, ntr, nwin, expo, ent = 0, 0, 0, 0, 0
@@ -119,7 +136,8 @@ def _sim(pos, o, h, l, ts, day0, delay, bps, lev, fixed, sl, tp, tr, mh, daily, 
         start = sg != 0.0 and sg != sq
         c_old = cs + (cost * abs(tg - xq) if sg == sq else cost * abs(xq))
         c_new = cost * abs(tg) if start else 0.0
-        p_old, p_new = gross - c_old, -c_new
+        fund = -xp * lev * fr[k] if hasf else 0.0  # funding of the events assigned to bar k, paid by the position held at that instant (xp)
+        p_old, p_new = (gross + fund - c_old) if hasf else (gross - c_old), -c_new
         r = p_old + p_new if fixed else max((1.0 + p_old) * (1.0 + p_new) - 1.0, -1.0)
         if xp != 0.0:
             tl += p_old if fixed else math.log1p(max(p_old, -1.0 + 1e-12))
@@ -145,6 +163,7 @@ def _sim(pos, o, h, l, ts, day0, delay, bps, lev, fixed, sl, tp, tr, mh, daily, 
             rb[k], xb[k] = r, tg
             acc[0] += gross
             acc[1] += c_old + c_new
+            acc[2] += fund
         xp = tg
     daily[day] = dr
     if xp != 0.0:  # an open trade is closed at the last open
@@ -177,19 +196,23 @@ def _adapt(f, k):
 
 def make_chunk(f, k):
     """Compile (first run: slow, then cached) the parallel chunk runner for kernel f with k parameters:
-    run(o,h,l,c,ts, day0, nd, P(nv,k), R(nv,4: sl,tp,trail,max_hold), delay, bps, lev, fixed, store, metrics(nv,13), daily(nv,nd|1) f32)."""
+    run(o,h,l,c,v,ts, day0, nd, P(nv,k), R(nv,4: sl,tp,trail,max_hold), delay, bps, lev, fixed, store, metrics(nv,13), daily(nv,nd|1) f32 [, fr(n) funding rates per bar]);
+    the trailing `fr` (funding_array) is optional: left out = no funding."""
     call = _adapt(f, k)
 
     @njit(parallel=True)
-    def run(o, h, l, c, v, ts, day0, nd, P, R, delay, bps, lev, fixed, store, metrics, daily):
-        e1, e2, e3, e4 = np.empty(1), np.empty(1), np.empty((1, 7)), np.empty(2)
+    def _run(o, h, l, c, v, ts, day0, nd, P, R, delay, bps, lev, fixed, store, metrics, daily, fr):
+        e1, e2, e3, e4 = np.empty(1), np.empty(1), np.empty((1, 7)), np.empty(3)
         for i in prange(P.shape[0]):
             pos = call(o, h, l, c, v, ts, P[i])
             dd = np.zeros(nd)
-            _sim(pos, o, h, l, ts, day0, delay, bps, lev, fixed, R[i, 0], R[i, 1], R[i, 2], R[i, 3], dd, metrics[i], False, e1, e2, e3, e4)
+            _sim(pos, o, h, l, ts, day0, delay, bps, lev, fixed, R[i, 0], R[i, 1], R[i, 2], R[i, 3], dd, metrics[i], False, e1, e2, e3, e4, fr)
             if store:
                 for t in range(nd):
                     daily[i, t] = dd[t]
+
+    def run(*a):  # 17 positional args (no funding) or 18 (+ fr); plain Python so the old call signature keeps working
+        return _run(*a) if len(a) == 18 else _run(*a, _NOFR)
     return run
 
 
@@ -204,12 +227,18 @@ def arrays(df):
     return (*a, ts)
 
 
-def simulate(f, k, arr, params, risk=(0, 0, 0, 0), delay=1, bps=5.0, lev=1.0, fixed=False):
-    """ONE variant, full output (replay): returns dict pos, x (position after execution), ret (bar returns), trades (n,7), daily, metrics, gross, costs."""
+def simulate(f, k, arr, params, risk=(0, 0, 0, 0), delay=1, bps=5.0, lev=1.0, fixed=False, fr=None):
+    """ONE variant, full output (replay): returns dict pos, x (position after execution), ret (bar returns), trades (n,7), daily, metrics, gross, costs,
+    funding (sum of the per-bar funding contributions, 0.0 without `fr`). fr = funding_array(...) of these bars or None."""
     o, h, l, c, v, ts = arr
+    if fr is None:
+        fr = _NOFR
+    elif len(fr) != len(o):
+        raise ValueError(f"fr has {len(fr)} entries but the data has {len(o)} bars (engine.funding_array(ts, f_ts, f_rate))")
+    fr = np.ascontiguousarray(fr, dtype=np.float64)
     pos = np.asarray(f(o, h, l, c, v, ts, *params), dtype=np.float64)
     day0, n = ts[0] // DAY, len(o)
     nd = int(ts[-1] // DAY - day0 + 1)
-    daily, m, rb, xb, trs, acc = np.zeros(nd), np.zeros(len(METRICS)), np.zeros(n), np.zeros(n), np.zeros((n + 1, 7)), np.zeros(2)
-    nt = _sim(pos, o, h, l, ts, day0, int(delay), bps / 1e4, float(lev), bool(fixed), *map(float, risk), daily, m, True, rb, xb, trs, acc)
-    return {"pos": pos, "x": xb, "ret": rb, "trades": trs[:nt], "daily": daily, "metrics": dict(zip(METRICS, map(float, m))), "gross": float(acc[0]), "costs": float(acc[1])}
+    daily, m, rb, xb, trs, acc = np.zeros(nd), np.zeros(len(METRICS)), np.zeros(n), np.zeros(n), np.zeros((n + 1, 7)), np.zeros(3)
+    nt = _sim(pos, o, h, l, ts, day0, int(delay), bps / 1e4, float(lev), bool(fixed), *map(float, risk), daily, m, True, rb, xb, trs, acc, fr)
+    return {"pos": pos, "x": xb, "ret": rb, "trades": trs[:nt], "daily": daily, "metrics": dict(zip(METRICS, map(float, m))), "gross": float(acc[0]), "costs": float(acc[1]), "funding": float(acc[2])}
