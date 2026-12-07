@@ -1142,3 +1142,205 @@ def test_window_api_project_methods(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError):
         api.save_project_zip("default")
     assert api.save_project_zip("ghost") is None
+
+
+# ---- Step 1.4h-1: soft delete / trash / bulk ---------------------------------------------------------------------------
+
+def _backdate(pm, tid, days):
+    from datetime import datetime, timedelta, timezone
+    f = pm.root / ".trash" / tid / ".qubit_trash.json"
+    info = json.loads(f.read_text("utf-8"))
+    info["deleted_at"] = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    f.write_text(json.dumps(info), "utf-8")
+
+
+def test_trash_soft_delete_restore_and_30_day_purge(pm):
+    pm.create("Two")
+    (pm.root / "two" / "a.py").write_text("print(1)", "utf-8")
+    pm.save_state(["default", "two"], "two", pinned=["two"])
+    t = pm.trash("two")
+    assert not (pm.root / "two").exists() and (pm.root / ".trash" / t["id"] / "a.py").is_file()
+    assert t["id"].startswith("two__")
+    assert pm.get_state() == {"open": ["default"], "active": "default"}  # open / active / pinned forgotten
+    assert "two" not in json.dumps(json.loads(pm.state_file.read_text("utf-8")))  # and scrubbed from the file
+    items = pm.list_trash()
+    assert [(i["id"], i["name"]) for i in items] == [(t["id"], "Two")]
+    assert items[0]["size"] >= 8 and items[0]["days_left"] == 30 and items[0]["deleted_at"].endswith("Z")
+    pm.create("Two")  # the id and the name are taken meanwhile: the restore gets a unique one
+    r = pm.restore_trash(t["id"])
+    assert r["id"] == "two-2" and r["name"] == "Two 2" and (pm.root / "two-2" / "a.py").is_file()
+    assert not (pm.root / "two-2" / ".qubit_trash.json").exists() and pm.list_trash() == []
+    assert json.loads((pm.root / "two-2" / META).read_text("utf-8"))["id"] == "two-2"
+    # 30-day purge: old items go, fresh ones stay
+    old, new = pm.trash("two-2"), pm.trash("two")
+    _backdate(pm, old["id"], 31)
+    _backdate(pm, new["id"], 29)
+    assert [i["days_left"] for i in pm.list_trash() if i["id"] == new["id"]] == [1]
+    assert pm.purge_old_trash() == 1
+    assert [i["id"] for i in pm.list_trash()] == [new["id"]] and not (pm.root / ".trash" / old["id"]).exists()
+    pm.purge_trash_item(new["id"])
+    assert pm.list_trash() == []
+    for bad in ("../x", "default", "nope__1"):
+        with pytest.raises(ProjectError) as e:
+            pm.restore_trash(bad)
+        assert e.value.status == 400
+    with pytest.raises(ProjectError) as e:
+        pm.restore_trash("two__20200101T000000000000Z")
+    assert e.value.status == 404
+
+
+def test_trash_never_listed_and_last_project_protected(pm):
+    pm.create("Two")
+    pm.trash("two")
+    assert [p["id"] for p in pm.list()] == ["default"] and [p["id"] for p in pm.list_with_stats()] == ["default"]
+    assert pm.get_state()["open"] == ["default"] and (pm.root / ".trash").is_dir()
+    with pytest.raises(ProjectError) as e:
+        pm.trash("default")
+    assert e.value.status == 400 and "last project" in e.value.message and (pm.root / "default").is_dir()
+    assert pm.empty_trash() == 1 and pm.list_trash() == [] and not any(pm.root.glob(".trash/*"))
+
+
+def test_last_opened_set_on_activation(pm):
+    pm.create("Two")
+    assert all("last_opened" not in p for p in pm.list_with_stats())  # key appears once a project was opened (old list shape unchanged)
+    assert all("created_at" in p for p in pm.list_with_stats())
+    pm.save_state(["default", "two"], "two")
+    got = {p["id"]: p.get("last_opened") for p in pm.list_with_stats()}
+    assert got["default"] is None and got["two"].endswith("Z")
+    first = got["two"]
+    pm.save_state(["default", "two"], "two")  # same active project: not a new activation
+    assert pm.get("two")[0]["last_opened"] == first
+    pm.save_state(["default", "two"], "default")
+    assert pm.get("default")[0]["last_opened"].endswith("Z")
+
+
+def test_bulk_pin_and_combined_zip(pm):
+    pm.create("Two")
+    (pm.root / "two" / "x.py").write_text("x", "utf-8")
+    (pm.root / "two" / "__pycache__").mkdir()
+    (pm.root / "two" / "__pycache__" / "x.pyc").write_bytes(b"0")
+    (pm.root / "two" / ".qubit").mkdir()
+    (pm.root / "two" / ".qubit" / "cache").write_text("c", "utf-8")
+    res = pm.set_pinned(["two", "ghost", "default"], True)
+    assert res == [{"id": "two", "ok": True}, {"id": "ghost", "ok": False, "error": "project not found"}, {"id": "default", "ok": True}]
+    assert pm.get_state()["pinned"] == ["two", "default"]
+    pm.set_pinned(["two"], False)
+    assert pm.get_state()["pinned"] == ["default"]
+    import io
+    buf = io.BytesIO()
+    done, skipped = pm.write_bulk_zip(["default", "two", "ghost", "default"], buf)
+    assert done == ["default", "two"] and [s["id"] for s in skipped] == ["ghost"]
+    assert _zip_names(buf.getvalue()) == ["default/", "default/main.py", "two/", "two/main.py", "two/x.py"]  # one zip, top-level folders, same ignores
+    with pytest.raises(ProjectError) as e:
+        pm.write_bulk_zip(["ghost"], io.BytesIO())
+    assert e.value.status == 400
+
+
+def test_api_soft_delete_trash_routes_and_listing(client):
+    pm = client.app.state.projects
+    client.post("/api/projects", headers=H, json={"name": "Two"})
+    assert client.delete("/api/projects/two", headers=H).json() == {"ok": True}
+    assert [p["id"] for p in client.get("/api/projects", headers=H).json()["projects"]] == ["default"]
+    items = client.get("/api/projects/trash", headers=H).json()["items"]  # "trash" is not parsed as a project id
+    assert len(items) == 1 and set(items[0]) >= {"id", "name", "deleted_at", "size", "days_left"} and items[0]["name"] == "Two"
+    tid = items[0]["id"]
+    r = client.post(f"/api/projects/trash/{tid}/restore", headers=H)
+    assert r.status_code == 200 and r.json()["id"] == "two"
+    assert client.post(f"/api/projects/trash/{tid}/restore", headers=H).status_code == 404
+    client.delete("/api/projects/two", headers=H)
+    tid = client.get("/api/projects/trash", headers=H).json()["items"][0]["id"]
+    assert client.delete(f"/api/projects/trash/{tid}", headers=H).json() == {"ok": True}
+    client.post("/api/projects", headers=H, json={"name": "Three"})
+    client.delete("/api/projects/three", headers=H)
+    assert client.post("/api/projects/trash/empty", headers=H).json() == {"ok": True, "removed": 1}
+    assert client.get("/api/projects/trash", headers=H).json()["items"] == [] and not any(pm.root.glob(".trash/*"))
+    r = client.delete("/api/projects/default", headers=H)
+    assert r.status_code == 400 and "last project" in r.json()["detail"]
+
+
+def test_api_startup_purges_old_trash(client):
+    from qubit.server import create_app
+    pm = client.app.state.projects
+    client.post("/api/projects", headers=H, json={"name": "Two"})
+    client.delete("/api/projects/two", headers=H)
+    tid = pm.list_trash()[0]["id"]
+    _backdate(pm, tid, 40)
+    fe = client.tmp / "fe"
+    app2 = create_app(client.tmp / "ws", TOKEN, PORT, vendor=client.tmp / "vendor", frontend=fe, runs=client.tmp / "runs")
+    assert app2.state.projects.list_trash() == []
+
+
+def test_api_bulk_partial_failure_and_actions(client):
+    for n in ("A", "B"):
+        client.post("/api/projects", headers=H, json={"name": n})
+    r = client.post("/api/projects/bulk", headers=H, json={"action": "color", "ids": ["a", "ghost", "../x", "b"], "value": "teal"})
+    res = r.json()["results"]
+    assert [(x["id"], x["ok"]) for x in res] == [("a", True), ("ghost", False), ("../x", False), ("b", True)]
+    assert all(x["error"] for x in res if not x["ok"])
+    colors = {p["id"]: p["color"] for p in client.get("/api/projects", headers=H).json()["projects"]}
+    assert colors["a"] == colors["b"] == "teal" and colors["default"] is None
+    assert client.post("/api/projects/bulk", headers=H, json={"action": "color", "ids": ["a"], "value": "nope"}).status_code == 400
+    r = client.post("/api/projects/bulk", headers=H, json={"action": "pin", "ids": ["a", "ghost"]}).json()["results"]
+    assert [x["ok"] for x in r] == [True, False]
+    assert client.get("/api/projects", headers=H).json()["state"]["pinned"] == ["a"]
+    client.post("/api/projects/bulk", headers=H, json={"action": "unpin", "ids": ["a"]})
+    r = client.post("/api/projects/bulk", headers=H, json={"action": "duplicate", "ids": ["a", "ghost"]}).json()["results"]
+    assert r[0]["ok"] and r[0]["new_id"] and not r[1]["ok"]
+    r = client.post("/api/projects/bulk", headers=H, json={"action": "delete", "ids": ["a", "ghost", "b"]}).json()["results"]
+    assert [x["ok"] for x in r] == [True, False, True]
+    assert sorted(i["name"] for i in client.get("/api/projects/trash", headers=H).json()["items"]) == ["A", "B"]
+
+
+def test_api_bulk_limits_and_last_project(client):
+    def bulk(**b):
+        return client.post("/api/projects/bulk", headers=H, json=b)
+    assert bulk(action="delete", ids=["default"]).status_code == 400  # would remove every project
+    assert (pm := client.app.state.projects) and [p["id"] for p in pm.list()] == ["default"]
+    assert bulk(action="delete", ids=[]).status_code == 400
+    assert bulk(action="explode", ids=["default"]).status_code == 400
+    assert bulk(action="pin", ids=[f"p{i}" for i in range(201)]).status_code == 400
+    assert bulk(action="pin", ids=[f"p{i}" for i in range(200)]).status_code == 200  # the cap itself is fine (all unknown -> per-id errors)
+    assert bulk(action="export", ids=["ghost"]).status_code == 400
+
+
+def test_api_bulk_export_one_zip(client):
+    client.post("/api/projects", headers=H, json={"name": "Two"})
+    (client.app.state.projects.root / "two" / "t.py").write_text("t", "utf-8")
+    r = client.post("/api/projects/bulk", headers=H, json={"action": "export", "ids": ["default", "two", "ghost"]})
+    assert r.status_code == 200 and r.headers["content-type"] == "application/zip" and r.headers["x-qubit-skipped"] == "ghost"
+    names = _zip_names(r.content)
+    assert "two/t.py" in names and "default/ok.py" in names and not any(n.startswith("ghost") for n in names)
+    one = client.get("/api/projects/two/export", headers=H)  # the single export is unchanged (no folder prefix)
+    assert "t.py" in _zip_names(one.content)
+
+
+def test_window_api_save_bulk_zip(tmp_path, monkeypatch):
+    import sys
+    import types
+    from qubit.server import WindowApi
+    m = ProjectManager(tmp_path / "projects", state_file=tmp_path / "s.json")
+    m.ensure_default()
+    m.create("Two")
+    api = WindowApi(m)
+    wv = types.ModuleType("webview")
+    wv.FileDialog = types.SimpleNamespace(SAVE=9)
+    monkeypatch.setitem(sys.modules, "webview", wv)
+    seen = []
+
+    class Win:
+        def __init__(self, res):
+            self.res = res
+
+        def create_file_dialog(self, kind, *a, **kw):
+            seen.append(kw)
+            return self.res
+
+    assert api.save_bulk_zip(["default"]) is None  # no window yet
+    out = tmp_path / "all"
+    out.mkdir()
+    api._bind(Win(str(out / "x")))
+    assert api.save_bulk_zip(["default", "two"]) == str(out / "x.zip") and seen[0]["save_filename"] == "qubit-projects.zip"
+    assert _zip_names((out / "x.zip").read_bytes()) == ["default/", "default/main.py", "two/", "two/main.py"]
+    assert api.save_bulk_zip([]) is None and api.save_bulk_zip(["ghost"]) is None and api.save_bulk_zip("default") is None
+    api._bind(Win(None))
+    assert api.save_bulk_zip(["default"]) is None  # cancelled

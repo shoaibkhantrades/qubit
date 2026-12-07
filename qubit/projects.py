@@ -31,6 +31,13 @@ _RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f
 _KEYS = ("id", "name", "created_at", "updated_at")
 COLORS = ("red", "orange", "yellow", "green", "teal", "blue", "purple", "pink")  # optional ``color`` key of .qubit_project.json
 MAX_CLOSED = 10  # desktop_state.closed_stack: recently closed project tabs
+TRASH_DIR = ".trash"  # projects/.trash/<id>__<timestamp>/ : soft-deleted projects. NOTE: must be EXCLUDED from the future GitHub sync.
+TRASH_META = ".qubit_trash.json"  # inside a trashed folder: {id, name, deleted_at}
+TRASH_DAYS = 30  # trashed projects older than this are purged on startup
+TRASH_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}__\d{8}T\d{12}Z$")
+MAX_BULK = 200
+LAST_MSG = "cannot delete the last project: create another one first"
+OPTIONAL = ("color", "last_opened")  # optional metadata keys, written only when set
 STATS_TTL = 5.0  # seconds a project's file_count / size_bytes / last_modified scan stays cached
 
 
@@ -86,6 +93,11 @@ def _now(after: str = "") -> str:
     if prev is not None and now <= prev:
         now = prev + timedelta(microseconds=1)
     return now.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _aware(v: str) -> datetime:
+    t = datetime.fromisoformat(v)
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
 
 
 def _ts_ok(v) -> bool:
@@ -195,7 +207,9 @@ class ProjectManager:
         color = raw.get("color")
         if color in COLORS:  # optional key, present only when set; unknown values (also list / dict junk) are repaired away
             meta["color"] = color
-        if {k: raw.get(k) for k in (*_KEYS, "color")} != {**{k: meta[k] for k in _KEYS}, "color": meta.get("color")}:
+        if _ts_ok(raw.get("last_opened")):
+            meta["last_opened"] = raw["last_opened"]
+        if {k: raw.get(k) for k in (*_KEYS, *OPTIONAL)} != {**{k: meta[k] for k in _KEYS}, **{k: meta.get(k) for k in OPTIONAL}}:
             try:
                 _atomic_write(d / META, meta)
             except OSError:
@@ -204,8 +218,9 @@ class ProjectManager:
 
     def _write_meta(self, d: Path, meta: dict) -> None:
         out = {k: meta[k] for k in _KEYS}
-        if meta.get("color"):  # optional key: only written when set, so old readers / files stay byte-compatible
-            out["color"] = meta["color"]
+        for k in OPTIONAL:  # optional keys: only written when set, so old readers / files stay byte-compatible
+            if meta.get(k):
+                out[k] = meta[k]
         _atomic_write(d / META, out)
 
     # ---- startup -------------------------------------------------------------------------------------------------
@@ -496,24 +511,49 @@ class ProjectManager:
             return self._copy_in(d, name, meta["name"][:MAX_NAME - 5].rstrip() + " copy", meta.get("color"),
                                  "duplicate the project")
 
+    def _zip_dir(self, zf, d: Path, prefix: str = "") -> None:
+        """Add the project folder ``d`` to ``zf`` (import ignore rules, so never ``.qubit``), under ``prefix/`` when given."""
+        pre = prefix + "/" if prefix else ""
+        if pre:
+            zf.writestr(pre, b"")  # a project with no files still shows up as a folder
+        for here, dirs, names in self._kept(d):
+            rel = here.relative_to(d).as_posix()
+            if not dirs and not names and here != d:
+                zf.writestr(pre + rel + "/", b"")  # keep empty folders
+            for n in names:
+                zf.write(here / n, pre + (here / n).relative_to(d).as_posix())
+
     def write_zip(self, pid: str, out) -> str:
         """Write the project (import ignore rules, so never ``.qubit``) as a zip into the binary file object ``out``; returns its name."""
         with self._lock:
             meta, d = self.get(pid)
         with _fs("export the project"), zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
-            for here, dirs, names in self._kept(d):
-                rel = here.relative_to(d).as_posix()
-                if not dirs and not names and here != d:
-                    zf.writestr(rel + "/", b"")  # keep empty folders
-                for n in names:
-                    zf.write(here / n, (here / n).relative_to(d).as_posix())
+            self._zip_dir(zf, d)
         return meta["name"]
+
+    def write_bulk_zip(self, ids, out) -> tuple[list[str], list[dict]]:
+        """ONE zip with each project as a top-level folder named by its id. Unknown / invalid ids are skipped, not fatal:
+        returns ``(exported_ids, [{id, ok: False, error}])``; no exportable project at all -> 400."""
+        found: list[tuple[str, Path]] = []
+        skipped: list[dict] = []
+        with self._lock:
+            for pid in dict.fromkeys(ids):
+                try:
+                    found.append((pid, self.get(pid)[1]))
+                except ProjectError as e:
+                    skipped.append({"id": pid, "ok": False, "error": e.message})
+        if not found:
+            raise ProjectError(400, "none of the selected projects can be exported")
+        with _fs("export the projects"), zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+            for pid, d in found:
+                self._zip_dir(zf, d, pid)
+        return [pid for pid, _ in found], skipped
 
     def delete(self, pid: str) -> None:
         with self._lock:
             d = self._dir(pid)
             if len(self._ids()) <= 1:
-                raise ProjectError(400, "cannot delete the last project")
+                raise ProjectError(400, LAST_MSG)
             with _fs("delete the project"):
                 tomb = self.root / f".deleted-{pid}-{secrets.token_hex(4)}"
                 self._stats.pop(pid, None)
@@ -522,6 +562,166 @@ class ProjectManager:
                     shutil.rmtree(tomb, onexc=_force_remove)  # 3.12 rmtree never follows junctions/symlinks
                 except OSError:
                     pass  # leftovers are swept by ensure_default on the next start
+
+    # ---- trash (soft delete) -------------------------------------------------------------------------------------
+    # projects/.trash/ is never a project (".trash" is not a valid id, so _ids() / list() / every scan skip it).
+    def _rm_tree(self, d: Path) -> None:
+        """Permanently remove a folder: rename aside first (atomic, project is gone at once), then rmtree; leftovers are swept at start."""
+        tomb = self.root / f".deleted-{secrets.token_hex(4)}"
+        os.rename(d, tomb)
+        try:
+            shutil.rmtree(tomb, onexc=_force_remove)
+        except OSError:
+            pass
+
+    def _trash_dir(self, tid) -> Path:
+        if not isinstance(tid, str) or not TRASH_RE.fullmatch(tid):
+            raise ProjectError(400, "invalid trash id")
+        d = self.root / TRASH_DIR / tid
+        if _is_link(d) or not d.is_dir():
+            raise ProjectError(404, "trashed project not found")
+        return d
+
+    @staticmethod
+    def _trash_when(tid: str) -> str:  # deleted_at encoded in the folder name (fallback when the info file is lost)
+        return datetime.strptime(tid.rsplit("__", 1)[1], "%Y%m%dT%H%M%S%fZ").strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+    def _trash_item(self, tid: str) -> dict:
+        d = self.root / TRASH_DIR / tid
+        try:
+            raw = json.loads((d / TRASH_META).read_text("utf-8"))
+        except (OSError, ValueError):
+            raw = None
+        raw = raw if isinstance(raw, dict) else {}
+        try:
+            pm = json.loads((d / META).read_text("utf-8"))
+        except (OSError, ValueError):
+            pm = None
+        pm = pm if isinstance(pm, dict) else {}
+        name = next((n.strip() for n in (raw.get("name"), pm.get("name")) if isinstance(n, str) and n.strip()), tid.rsplit("__", 1)[0])
+        deleted_at = raw.get("deleted_at") if _ts_ok(raw.get("deleted_at")) else self._trash_when(tid)
+        size = 0
+        for here, _dirs, names in os.walk(d):
+            for n in names:
+                try:
+                    size += (Path(here) / n).lstat().st_size
+                except OSError:
+                    pass
+        age = datetime.now(timezone.utc) - _aware(deleted_at)
+        left = max(0, -(-int((timedelta(days=TRASH_DAYS) - age).total_seconds()) // 86400))  # ceil to whole days
+        return {"id": tid, "name": name, "original_id": tid.rsplit("__", 1)[0], "deleted_at": deleted_at,
+                "size": size, "days_left": left}
+
+    def _trash_ids(self) -> list[str]:
+        try:
+            with os.scandir(self.root / TRASH_DIR) as it:
+                return [e.name for e in it if TRASH_RE.fullmatch(e.name) and e.is_dir(follow_symlinks=False)]
+        except OSError:
+            return []
+
+    def trash(self, pid: str) -> dict:
+        """Soft delete: move the project to ``.trash/<id>__<timestamp>/`` (metadata kept) and forget it in the desktop state."""
+        with self._lock:
+            d = self._dir(pid)
+            if len(self._ids()) <= 1:
+                raise ProjectError(400, LAST_MSG)
+            with _fs("delete the project"):
+                meta = self._read_meta(d, pid)
+                (self.root / TRASH_DIR).mkdir(exist_ok=True)
+                at = _now()
+                while True:
+                    tid = f"{pid}__{at.replace('-', '').replace(':', '').replace('.', '')}"
+                    dest = self.root / TRASH_DIR / tid
+                    if not os.path.lexists(dest):
+                        break
+                    at = _now(at)
+                self._stats.pop(pid, None)
+                os.rename(d, dest)  # atomic; fails cleanly if Windows has the folder in use
+                try:
+                    _atomic_write(dest / TRASH_META, {"id": pid, "name": meta["name"], "deleted_at": at})
+                except OSError:
+                    pass  # name / time are then recovered from the metadata and the folder name
+                self._forget(pid)
+            return {"id": tid, "name": meta["name"], "deleted_at": at}
+
+    def _forget(self, pid: str) -> None:
+        """Drop ``pid`` from the stored desktop state (open / active / pinned / closed) so a later restore cannot resurrect a tab."""
+        raw = self._read_state()
+        if not raw:
+            return
+        try:
+            _atomic_write(self.state_file, self._normalize(raw.get("open"), raw.get("active"), raw.get("pinned"), raw.get("closed_stack")))
+        except OSError:
+            pass
+
+    def list_trash(self) -> list[dict]:
+        with self._lock:
+            out = [self._trash_item(t) for t in self._trash_ids()]
+        out.sort(key=lambda m: (m["deleted_at"], m["id"]), reverse=True)
+        return out
+
+    def restore_trash(self, tid: str) -> dict:
+        """Move a trashed project back; a taken id gets ``-2``, ``-3``..., a taken display name ``name 2``."""
+        with self._lock, _fs("restore the project"):
+            d = self._trash_dir(tid)
+            item = self._trash_item(tid)
+            orig = item["original_id"]
+            meta = self._read_meta(d, orig)
+            pid = slugify(orig, set(os.listdir(self.root)))
+            meta.update(id=pid, name=self._unique_name(item["name"]))
+            meta["updated_at"] = _now(meta["updated_at"])
+            os.rename(d, self.root / pid)  # never overwrites: the id was just claimed under the lock
+            try:
+                (self.root / pid / TRASH_META).unlink()
+            except OSError:
+                pass
+            self._write_meta(self.root / pid, meta)
+            return self._read_meta(self.root / pid, pid)
+
+    def purge_trash_item(self, tid: str) -> None:
+        with self._lock, _fs("delete the trashed project"):
+            self._rm_tree(self._trash_dir(tid))
+
+    def empty_trash(self) -> int:
+        n = 0
+        with self._lock, _fs("empty the trash"):
+            for t in self._trash_ids():
+                self._rm_tree(self.root / TRASH_DIR / t)
+                n += 1
+        return n
+
+    def purge_old_trash(self, days: int = TRASH_DAYS) -> int:
+        """Startup: permanently remove trashed projects older than ``days``. Returns how many went."""
+        n, limit = 0, datetime.now(timezone.utc) - timedelta(days=days)
+        with self._lock:
+            for t in self._trash_ids():
+                try:
+                    if _aware(self._trash_item(t)["deleted_at"]) < limit:
+                        self._rm_tree(self.root / TRASH_DIR / t)
+                        n += 1
+                except OSError:
+                    continue
+        return n
+
+    # ---- bulk ----------------------------------------------------------------------------------------------------
+    def set_pinned(self, ids, pin: bool) -> list[dict]:
+        """Pin / unpin several projects with ONE state write; per-id results (unknown ids fail, the rest still apply)."""
+        with self._lock:
+            known = {m["id"] for m in self.list()}
+            state = self.get_state()
+            pinned = list(state.get("pinned", []))
+            res = []
+            for pid in dict.fromkeys(ids):
+                if pid not in known:
+                    res.append({"id": pid, "ok": False, "error": "project not found"})
+                    continue
+                if pin and pid not in pinned:
+                    pinned.append(pid)
+                elif not pin and pid in pinned:
+                    pinned.remove(pid)
+                res.append({"id": pid, "ok": True})
+            self.save_state(state["open"], state["active"], pinned)
+            return res
 
     # ---- desktop state (open project tabs + active one, pinned tabs, recently closed stack) ----------------------------
     def _normalize(self, open_ids, active, pinned=None, closed=None) -> dict:
@@ -581,6 +781,13 @@ class ProjectManager:
                                     old.get("closed_stack") if closed_stack is None else closed_stack)
             self.state_file.parent.mkdir(parents=True, exist_ok=True)
             _atomic_write(self.state_file, state)
+            if state["active"] != old.get("active"):  # activation: remember when the project was last opened
+                try:
+                    meta, d = self.get(state["active"])
+                    meta["last_opened"] = _now()
+                    self._write_meta(d, meta)
+                except (ProjectError, OSError):
+                    pass
             return state
 
 

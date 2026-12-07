@@ -17,7 +17,7 @@ import itertools, json
 from . import FRONTEND, PROJECTS, ROOT, RUNS, VENDOR, WORKSPACE, __version__, lang, results, term
 from .session import Session
 from .paths import PathError, safe_path
-from .projects import ProjectError, ProjectManager, zip_filename
+from .projects import COLORS, MAX_BULK, ProjectError, ProjectManager, zip_filename
 from .results import ResultError, RunStore
 from .runner import Runner, kill_children_on_exit
 
@@ -73,6 +73,12 @@ class ProjectNewBody(BaseModel):  # POST /api/projects: required key, null = pic
 class ProjectImportBody(BaseModel):
     path: str
     name: str | None = None
+
+
+class ProjectBulkBody(BaseModel):  # POST /api/projects/bulk
+    action: str
+    ids: list[str]
+    value: str | None = None  # color: one of COLORS, null clears
 
 
 class ProjectStateBody(BaseModel):  # which projects are open as tabs + which one is active (persisted in desktop_state.json)
@@ -134,6 +140,7 @@ def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, fr
     state_file = runs.parent / "desktop_state.json"
     pm = ProjectManager(projects_dir, legacy_workspace=workspace, state_file=state_file)
     pm.ensure_default()  # first start: projects/default (seeded once from the legacy workspace/, which is never deleted)
+    pm.purge_old_trash()  # trashed projects older than 30 days are gone for good
     vendor.mkdir(parents=True, exist_ok=True)
     store = RunStore(runs)
     runner = Runner(workspace, runs=store)
@@ -373,6 +380,67 @@ def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, fr
     def save_project_state(b: ProjectStateBody):
         return {"ok": True, "state": PM(pm.save_state, b.open, b.active, b.pinned, b.closed_stack)}
 
+    # Trash + bulk routes come BEFORE the /api/projects/{project_id} routes so "trash" / "bulk" are never parsed as an id.
+    @app.get("/api/projects/trash")
+    def list_trash():
+        return {"items": PM(pm.list_trash)}
+
+    @app.post("/api/projects/trash/empty")
+    def empty_trash():
+        return {"ok": True, "removed": PM(pm.empty_trash)}
+
+    @app.post("/api/projects/trash/{trash_id}/restore")
+    def restore_trash(trash_id: str):
+        return PM(pm.restore_trash, trash_id)
+
+    @app.delete("/api/projects/trash/{trash_id}")
+    def purge_trash_item(trash_id: str):
+        PM(pm.purge_trash_item, trash_id)
+        return {"ok": True}
+
+    @app.post("/api/projects/bulk")
+    async def bulk_projects(b: ProjectBulkBody):
+        if b.action not in ("delete", "color", "pin", "unpin", "duplicate", "export"):
+            raise HTTPException(400, "unknown bulk action; use delete, color, pin, unpin, duplicate or export")
+        if not b.ids:
+            raise HTTPException(400, "no projects selected")
+        if len(b.ids) > MAX_BULK:
+            raise HTTPException(400, f"too many projects: at most {MAX_BULK} at a time")
+        ids = list(dict.fromkeys(b.ids))
+        if b.action == "export":
+            tmp = tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024)
+            try:
+                done, skipped = await asyncio.to_thread(PM, pm.write_bulk_zip, ids, tmp)
+                size = tmp.tell()
+                tmp.seek(0)
+            except BaseException:
+                tmp.close()
+                raise
+            return zip_stream(tmp, size, *zip_filename("qubit-projects"), {"X-Qubit-Skipped": ",".join(r["id"] for r in skipped)})
+        if b.action == "color" and b.value is not None and b.value not in COLORS:
+            raise HTTPException(400, f"unknown color {b.value!r}; use null or one of: {', '.join(COLORS)}")
+        if b.action in ("pin", "unpin"):
+            return {"results": await asyncio.to_thread(PM, pm.set_pinned, ids, b.action == "pin")}
+        if b.action == "delete":
+            existing = {m["id"] for m in pm.list()}
+            if existing and existing <= set(ids):
+                raise HTTPException(400, "cannot delete every project: keep at least one")
+        results = []
+        for pid in ids:
+            try:
+                if b.action == "delete":
+                    await trash_one(pid)
+                    results.append({"id": pid, "ok": True})
+                elif b.action == "color":
+                    await asyncio.to_thread(PM, pm.update, pid, None, b.value, True)
+                    results.append({"id": pid, "ok": True})
+                else:  # duplicate
+                    new = await asyncio.to_thread(PM, pm.duplicate, pid, None)
+                    results.append({"id": pid, "ok": True, "new_id": new["id"]})
+            except HTTPException as e:
+                results.append({"id": pid, "ok": False, "error": str(e.detail)})
+        return {"results": results}
+
     @app.patch("/api/projects/{project_id}")
     def patch_project(project_id: str, b: ProjectPatchBody):
         if "name" in b.model_fields_set and b.name is None:
@@ -382,6 +450,18 @@ def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, fr
     @app.post("/api/projects/{project_id}/duplicate", status_code=201)
     def duplicate_project(project_id: str, b: ProjectDuplicateBody):
         return PM(pm.duplicate, project_id, b.name)
+
+    def zip_stream(tmp, size: int, ascii_name: str, full_name: str, extra: dict | None = None):
+        def chunks():
+            try:
+                while block := tmp.read(1 << 16):
+                    yield block
+            finally:
+                tmp.close()
+
+        return StreamingResponse(chunks(), media_type="application/zip", headers={
+            "Content-Length": str(size), **(extra or {}),
+            "Content-Disposition": f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(full_name, safe='')}"})
 
     @app.get("/api/projects/{project_id}/export")
     def export_project(project_id: str):
@@ -393,21 +473,9 @@ def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, fr
         except BaseException:
             tmp.close()
             raise
-        ascii_name, full_name = zip_filename(name, project_id)
+        return zip_stream(tmp, size, *zip_filename(name, project_id))
 
-        def chunks():
-            try:
-                while block := tmp.read(1 << 16):
-                    yield block
-            finally:
-                tmp.close()
-
-        return StreamingResponse(chunks(), media_type="application/zip", headers={
-            "Content-Length": str(size),
-            "Content-Disposition": f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(full_name, safe='')}"})
-
-    @app.delete("/api/projects/{project_id}")
-    async def delete_project(project_id: str):
+    async def trash_one(project_id: str) -> None:
         with ctx_lock:  # check + detach atomically: nothing new can attach to a context that is about to go away
             c = project_contexts.get(project_id)
             if c is not None and (c.runner.busy or c.session.busy):
@@ -419,13 +487,17 @@ def create_app(workspace: Path, token: str, port: int, vendor: Path = VENDOR, fr
                 await c.session.stop()  # an idle session keeps the folder open (Windows would refuse to delete it)
                 for t in [t for t, owner in term_owner.items() if owner == project_id]:
                     t.kill()
-            await asyncio.to_thread(PM, pm.delete, project_id)
+            await asyncio.to_thread(PM, pm.trash, project_id)  # soft delete: the folder goes to projects/.trash/
         except BaseException:
             if c is not None:  # not deleted (last project, folder in use, ...): the project keeps its context
                 with ctx_lock:
                     project_contexts.setdefault(project_id, c)
             raise
-        shutil.rmtree(runs_dir(project_id), ignore_errors=True)  # its run history goes with it (the id is valid: pm.delete accepted it)
+        shutil.rmtree(runs_dir(project_id), ignore_errors=True)  # its run history goes with it (the id is valid: pm.trash accepted it)
+
+    @app.delete("/api/projects/{project_id}")
+    async def delete_project(project_id: str):
+        await trash_one(project_id)
         return {"ok": True}
 
     @app.post("/api/lang/{kind}")  # lint | format | complete | hover | signature | definition; token/Host/Origin by the guard, 1 MB code cap, workspace path guard
@@ -936,18 +1008,16 @@ class WindowApi:
             return False
         return True
 
-    def save_project_zip(self, pid: str) -> str | None:
-        """Ask where to save "<name>.zip", write the project export there; returns the path, or None when cancelled / unavailable."""
-        found = self._project(pid)
-        if found is None or self._window is None:
+    def _save_zip(self, filename: str, write) -> str | None:
+        """Save dialog for ``filename``; ``write(file)`` fills the chosen path. Returns the path, or None when cancelled / unavailable."""
+        if self._window is None:
             return None
         import webview
         kind = getattr(getattr(webview, "FileDialog", None), "SAVE", None)  # pywebview >= 5.3 enum; older: webview.SAVE_DIALOG
         if kind is None:
             kind = webview.SAVE_DIALOG
         try:
-            res = self._window.create_file_dialog(kind, save_filename=zip_filename(found[0]["name"], pid)[1],
-                                                  file_types=("Zip archive (*.zip)",))
+            res = self._window.create_file_dialog(kind, save_filename=filename, file_types=("Zip archive (*.zip)",))
         except Exception:
             return None
         if not res:
@@ -957,7 +1027,7 @@ class WindowApi:
             path = path.with_name(path.name + ".zip")
         try:
             with open(path, "wb") as f:
-                self._pm.write_zip(pid, f)
+                write(f)
         except (OSError, ProjectError) as e:
             try:
                 path.unlink()  # no half-written archive left behind
@@ -965,6 +1035,22 @@ class WindowApi:
                 pass
             raise RuntimeError(f"Cannot save the zip: {getattr(e, 'strerror', None) or getattr(e, 'message', None) or e}") from e
         return str(path)
+
+    def save_project_zip(self, pid: str) -> str | None:
+        """Ask where to save "<name>.zip", write the project export there; returns the path, or None when cancelled / unavailable."""
+        found = self._project(pid)
+        if found is None or self._window is None:
+            return None
+        return self._save_zip(zip_filename(found[0]["name"], pid)[1], lambda f: self._pm.write_zip(pid, f))
+
+    def save_bulk_zip(self, ids) -> str | None:
+        """Like save_project_zip for several projects: ONE zip, each project a top-level folder. None when cancelled / nothing to export."""
+        if self._pm is None or self._window is None or not isinstance(ids, (list, tuple)) or not 0 < len(ids) <= MAX_BULK:
+            return None
+        ids = [i for i in ids if isinstance(i, str)]
+        if not any(self._project(i) for i in ids):
+            return None
+        return self._save_zip(zip_filename("qubit-projects")[1], lambda f: self._pm.write_bulk_zip(ids, f))
 
     def close(self) -> None:
         """destroy() ends webview.start(); serve() then runs the normal shutdown (stop children, uvicorn lifespan)."""
