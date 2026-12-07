@@ -2,7 +2,8 @@
 metrics. Semantics are documented in docs/CLAUDE.md "Sweep engine". Position x[k] is executed at the OPEN of bar k from the target the kernel
 computed at the CLOSE of bar k-delay; the candle k-1 return (open[k-1] -> open[k], booked at bar k exactly like qb.backtest price="open") is earned
 by the position executed at open[k-1]. Intrabar SL/TP/trailing act on that candle's high/low. Perpetual FUNDING (optional `fr` array, see `funding_array`) is paid
-by the same position `xp` and booked in the same closing-leg return as gross. Everything here is plain loops over float64 arrays."""
+by the same position `xp` and booked in the same closing-leg return as gross. Optional PER-BAR SLIPPAGE (`slp`, fraction per bar) adds lev x slp[k] to the cost rate of bar k, the bar where
+every execution / exit cost of this engine is booked (same convention as qb.backtest(slippage_bps=array)). Everything here is plain loops over float64 arrays."""
 import math
 
 import numpy as np
@@ -13,7 +14,7 @@ DAY = 86_400_000
 VERSION = "1"  # bump when engine semantics change: it is part of the sweep id
 METRICS = ("total_return", "cagr", "vol", "sharpe", "sortino", "max_dd", "calmar", "n_trades", "win_rate", "profit_factor", "avg_trade", "exposure", "turnover")
 MAX_PARAMS = 8
-_NOFR = np.zeros(1)  # "no funding" marker for _sim (length != n)
+_NOFR = np.zeros(1)  # "no funding" / "no per-bar slippage" marker for _sim (length != n)
 
 
 def funding_array(ts_ms, f_ts_ms, f_rate, count=False):
@@ -127,15 +128,17 @@ def _summary(daily, fixed, ntr, nwin, gp, gl, tsum, expo, nbars, turn, m):
 
 
 @njit
-def _sim(pos, o, h, l, ts, day0, delay, bps, lev, fixed, sl, tp, tr, mh, daily, m, full, rb, xb, trs, acc, fr, liq=False, mmr=0.005, lfee=0.0):
+def _sim(pos, o, h, l, ts, day0, delay, bps, lev, fixed, sl, tp, tr, mh, daily, m, full, rb, xb, trs, acc, fr, slp, liq=False, mmr=0.005, lfee=0.0):
     """Simulate ONE variant. `daily` (nd, zeros) receives the daily returns, `m` (13) the metrics. full=True also fills rb (bar returns),
     xb (position after execution), trs (one row per trade: entry bar, exit bar, side, entry px, exit px, fee, ret) and acc = [gross, costs, funding].
     `fr` = funding rate per bar (funding_array) or any array of length != n (e.g. zeros(1)) = no funding: that path runs the old arithmetic unchanged.
+    `slp` = per-bar extra slippage as a FRACTION (bps / 1e4) of length n, or any array of length != n (zeros(1)) = none: the cost rate of bar k is lev x (bps + slp[k]) for every cost booked at k
+    (entry, resize, flip, signal exit, and stop / liquidation exits, which fill inside candle k-1 but are booked at k); none runs the old arithmetic unchanged (adding 0.0 is exact).
     liq=True adds the isolated-margin LIQUIDATION (mmr = maintenance margin rate, lfee = liquidation fee as a fraction of the exposure); liq=False runs the old
     arithmetic. Optional outputs (full=True only, by shape): trs with >= 8 columns gets the exit reason in column 7 (0 signal/flip, 1 stop/tp/trail, 2 max_hold,
     3 liquidation, 4 end of data), acc with >= 4 entries gets the number of liquidations in acc[3]."""
     n = len(o)
-    hasf = len(fr) == n
+    hasf, hass = len(fr) == n, len(slp) == n
     cost = lev * bps
     xp, ep, ext, tl, tf, dr, latch, turn, gp, gl, tsum = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
     held, ntr, nwin, expo, ent, nliq, lq = 0, 0, 0, 0, 0, 0, 0.0
@@ -146,6 +149,7 @@ def _sim(pos, o, h, l, ts, day0, delay, bps, lev, fixed, sl, tp, tr, mh, daily, 
         if d != day:
             daily[day] = dr
             dr, day = 0.0, d
+        ck = cost + lev * slp[k] if hass else cost  # cost rate of the executions booked at bar k
         hit, px, xq, cs, gross, lqd, mhx = False, o[k], xp, 0.0, 0.0, False, False
         if k > 0 and xp != 0.0:  # candle k-1 was held by xp
             s = _sign(xp)
@@ -158,7 +162,7 @@ def _sim(pos, o, h, l, ts, day0, delay, bps, lev, fixed, sl, tp, tr, mh, daily, 
             held += 1
             expo += 1
             if hit:
-                cs, xq, latch = cost * abs(xp), 0.0, s
+                cs, xq, latch = ck * abs(xp), 0.0, s
                 if lqd:  # liquidated: closed like a stop + liquidation fee on the exposure
                     cs += lfee * lev * abs(xp)
                     nliq += 1
@@ -173,8 +177,8 @@ def _sim(pos, o, h, l, ts, day0, delay, bps, lev, fixed, sl, tp, tr, mh, daily, 
                 latch = 0.0
         sg, sq = _sign(tg), _sign(xq)
         start = sg != 0.0 and sg != sq
-        c_old = cs + (cost * abs(tg - xq) if sg == sq else cost * abs(xq))
-        c_new = cost * abs(tg) if start else 0.0
+        c_old = cs + (ck * abs(tg - xq) if sg == sq else ck * abs(xq))
+        c_new = ck * abs(tg) if start else 0.0
         fund = -xp * lev * fr[k] if hasf else 0.0  # funding of the events assigned to bar k, paid by the position held at that instant (xp)
         p_old, p_new = (gross + fund - c_old) if hasf else (gross - c_old), -c_new
         if liq and xp != 0.0:  # no insurance fund: a held candle (the liquidation candle, the gap leg before it) loses at most the whole equity
@@ -248,22 +252,25 @@ def _adapt(f, k):
 def make_chunk(f, k):
     """Compile (first run: slow, then cached) the parallel chunk runner for kernel f with k parameters:
     run(o,h,l,c,v,ts, day0, nd, P(nv,k), R(nv,4: sl,tp,trail,max_hold), delay, bps, lev, fixed, store, metrics(nv,13), daily(nv,nd|1) f32 [, fr(n) funding rates per bar]
-    [, liq=False, mmr=0.005, liq_fee_bps=0.0]); the trailing `fr` (funding_array) is optional: left out = no funding; liq=True = liquidation model (see _sim)."""
+    [, liq=False, mmr=0.005, liq_fee_bps=0.0, slip=None]); the trailing `fr` (funding_array) is optional: left out = no funding; liq=True = liquidation model (see _sim);
+    slip = per-bar slippage as a FRACTION per bar (bps / 1e4 like `bps` here; float64, len n) or None = none (old arithmetic)."""
     call = _adapt(f, k)
 
     @njit(parallel=True)
-    def _run(o, h, l, c, v, ts, day0, nd, P, R, delay, bps, lev, fixed, store, metrics, daily, fr, liq, mmr, lfee):
+    def _run(o, h, l, c, v, ts, day0, nd, P, R, delay, bps, lev, fixed, store, metrics, daily, fr, slp, liq, mmr, lfee):
         e1, e2, e3, e4 = np.empty(1), np.empty(1), np.empty((1, 7)), np.empty(3)
         for i in prange(P.shape[0]):
             pos = call(o, h, l, c, v, ts, P[i])
             dd = np.zeros(nd)
-            _sim(pos, o, h, l, ts, day0, delay, bps, lev, fixed, R[i, 0], R[i, 1], R[i, 2], R[i, 3], dd, metrics[i], False, e1, e2, e3, e4, fr, liq, mmr, lfee)
+            _sim(pos, o, h, l, ts, day0, delay, bps, lev, fixed, R[i, 0], R[i, 1], R[i, 2], R[i, 3], dd, metrics[i], False, e1, e2, e3, e4, fr, slp, liq, mmr, lfee)
             if store:
                 for t in range(nd):
                     daily[i, t] = dd[t]
 
-    def run(*a, liq=False, mmr=0.005, liq_fee_bps=0.0):  # 17 positional args (no funding) or 18 (+ fr); plain Python so the old call signature keeps working
-        return _run(*(a if len(a) == 18 else a + (_NOFR,)), bool(liq), float(mmr), liq_fee_bps / 1e4)
+    def run(*a, liq=False, mmr=0.005, liq_fee_bps=0.0, slip=None):  # 17 positional args (no funding) or 18 (+ fr); plain Python so the old call signature keeps working
+        if slip is not None and len(slip) != len(a[0]):
+            raise ValueError(f"slip has {len(slip)} entries but the data has {len(a[0])} bars")
+        return _run(*(a if len(a) == 18 else a + (_NOFR,)), _NOFR if slip is None else np.ascontiguousarray(slip, dtype=np.float64), bool(liq), float(mmr), liq_fee_bps / 1e4)
     return run
 
 
@@ -278,20 +285,27 @@ def arrays(df):
     return (*a, ts)
 
 
-def simulate(f, k, arr, params, risk=(0, 0, 0, 0), delay=1, bps=5.0, lev=1.0, fixed=False, fr=None, liq=False, mmr=0.005, liq_fee_bps=0.0):
+def simulate(f, k, arr, params, risk=(0, 0, 0, 0), delay=1, bps=5.0, lev=1.0, fixed=False, fr=None, liq=False, mmr=0.005, liq_fee_bps=0.0, slip=None):
     """ONE variant, full output (replay): returns dict pos, x (position after execution), ret (bar returns), trades (n,7), daily, metrics, gross, costs,
     funding (sum of the per-bar funding contributions, 0.0 without `fr`), nliq (number of liquidations), reasons (int64 per trade: 0 signal/flip,
-    1 stop/tp/trail, 2 max_hold, 3 liquidation, 4 end of data). fr = funding_array(...) of these bars or None. liq=True = liquidation model (mmr, liq_fee_bps)."""
+    1 stop/tp/trail, 2 max_hold, 3 liquidation, 4 end of data). fr = funding_array(...) of these bars or None. liq=True = liquidation model (mmr, liq_fee_bps).
+    slip = per-bar extra slippage in BPS (like `bps`; len(bars), finite, >= 0) or None: bar k is charged (bps + slip[k]) x lev on the position change executed there (see _sim)."""
     o, h, l, c, v, ts = arr
     if fr is None:
         fr = _NOFR
     elif len(fr) != len(o):
         raise ValueError(f"fr has {len(fr)} entries but the data has {len(o)} bars (engine.funding_array(ts, f_ts, f_rate))")
     fr = np.ascontiguousarray(fr, dtype=np.float64)
+    if slip is None:
+        slp = _NOFR
+    elif len(slip) != len(o):
+        raise ValueError(f"slip has {len(slip)} entries but the data has {len(o)} bars (one per-bar slippage value in bps per bar)")
+    else:
+        slp = np.ascontiguousarray(np.asarray(slip, dtype=np.float64) / 1e4)
     pos = np.asarray(f(o, h, l, c, v, ts, *params), dtype=np.float64)
     day0, n = ts[0] // DAY, len(o)
     nd = int(ts[-1] // DAY - day0 + 1)
     daily, m, rb, xb, trs, acc = np.zeros(nd), np.zeros(len(METRICS)), np.zeros(n), np.zeros(n), np.zeros((n + 1, 8)), np.zeros(4)
-    nt = _sim(pos, o, h, l, ts, day0, int(delay), bps / 1e4, float(lev), bool(fixed), *map(float, risk), daily, m, True, rb, xb, trs, acc, fr, bool(liq), float(mmr), liq_fee_bps / 1e4)
+    nt = _sim(pos, o, h, l, ts, day0, int(delay), bps / 1e4, float(lev), bool(fixed), *map(float, risk), daily, m, True, rb, xb, trs, acc, fr, slp, bool(liq), float(mmr), liq_fee_bps / 1e4)
     return {"pos": pos, "x": xb, "ret": rb, "trades": np.ascontiguousarray(trs[:nt, :7]), "daily": daily, "metrics": dict(zip(METRICS, map(float, m))), "gross": float(acc[0]),
             "costs": float(acc[1]), "funding": float(acc[2]), "nliq": int(acc[3]), "reasons": trs[:nt, 7].astype(np.int64)}

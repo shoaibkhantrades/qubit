@@ -719,8 +719,9 @@ def verify(obj, variant="best", rank=None, id=None, tests="all", n_random=5000, 
             cs = [(m, pk.replay(tgt, mult=m)["metrics"]) for m in (1, 2, 3, 5)]
             dl = [(d, pk.replay(tgt, d=d)["metrics"]) for d in (1, 2, 3)]
             fund = pk.meta.get("fr") is not None  # the replay re-applies the sweep's funding at every cost multiple / delay
-            T["cost_stress"] = Test(test="cost_stress", mult=[m for m, _ in cs], sharpe=[x["sharpe"] for _, x in cs], total_return=[x["total_return"] for _, x in cs], funding=fund)
-            T["delay"] = Test(test="delay", delay=[d for d, _ in dl], sharpe=[x["sharpe"] for _, x in dl], total_return=[x["total_return"] for _, x in dl], funding=fund)
+            slp = pk.meta.get("slip") is not None  # ... and the sweep's per-bar slippage (replay_fn scales it with the cost multiple, so "costs x2" doubles it too)
+            T["cost_stress"] = Test(test="cost_stress", mult=[m for m, _ in cs], sharpe=[x["sharpe"] for _, x in cs], total_return=[x["total_return"] for _, x in cs], funding=fund, slippage=slp)
+            T["delay"] = Test(test="delay", delay=[d for d, _ in dl], sharpe=[x["sharpe"] for _, x in dl], total_return=[x["total_return"] for _, x in dl], funding=fund, slippage=slp)
             vals["cost_x2_sharpe"], vals["delay2_sharpe"] = T["cost_stress"].sharpe[1], T["delay"].sharpe[1]
         elif bars is not None:  # single backtest: bar-level replay (cost is linear in position change; delay shifts the executed position)
             g, x, bps, ppy = bars
@@ -740,7 +741,7 @@ def verify(obj, variant="best", rank=None, id=None, tests="all", n_random=5000, 
     if pre:
         reasons = (reasons[:1] + pre + [m for m in reasons[1:] if "is liquidated" not in m or not vals.get("liquidations")])[:6]
     tid = int(tb["id"][tgt]) if "id" in tb.columns else tgt
-    info = {"params": {k: tb[k][tgt] for k in pk.params}, "sharpe": float(s[tgt]), "n_trials": n_sw, "n_trials_sweep": n_sw, "n_trials_ledger_extra": extra, "n_trials_total": n_tot, "days": len(daily), "dates": pk.dates, "funding": bool(pk.meta.get("funding")) or pk.meta.get("fr") is not None}  # funding included in the sweep's returns / replay
+    info = {"params": {k: tb[k][tgt] for k in pk.params}, "sharpe": float(s[tgt]), "n_trials": n_sw, "n_trials_sweep": n_sw, "n_trials_ledger_extra": extra, "n_trials_total": n_tot, "days": len(daily), "dates": pk.dates, "funding": bool(pk.meta.get("funding")) or pk.meta.get("fr") is not None, "slippage": bool(pk.meta.get("slippage")) or pk.meta.get("slip") is not None}  # funding / per-bar slippage included in the sweep's returns / replay
     res = VerifyResult(T, v, reasons, rows, tid, sweep, info)
     _heat(res, pk)
     return res
@@ -870,13 +871,13 @@ def _(v):
 @view("cost_stress", tab="Robustness", result="verify", needs={"cost_stress": True}, title="Cost stress")
 def _(v):
     c = v.tests["cost_stress"]
-    return _ch().line([f"x{m}" for m in c.mult], {"Sharpe": c.sharpe}, mode="lines+markers", xtitle="cost multiplier", ytitle="Sharpe (funding " + ("included" if getattr(c, "funding", False) else "not included") + ")")
+    return _ch().line([f"x{m}" for m in c.mult], {"Sharpe": c.sharpe}, mode="lines+markers", xtitle="cost multiplier", ytitle="Sharpe (funding " + ("included" if getattr(c, "funding", False) else "not included") + "; per-bar slippage included: " + ("yes" if getattr(c, "slippage", False) else "no") + ")")
 
 
 @view("delay", tab="Robustness", result="verify", needs={"delay": True}, title="Execution delay")
 def _(v):
     d = v.tests["delay"]
-    return _ch().bar([f"delay {k}" for k in d.delay], {"Sharpe": d.sharpe}, ytitle="Sharpe (funding " + ("included" if getattr(d, "funding", False) else "not included") + ")")
+    return _ch().bar([f"delay {k}" for k in d.delay], {"Sharpe": d.sharpe}, ytitle="Sharpe (funding " + ("included" if getattr(d, "funding", False) else "not included") + "; per-bar slippage included: " + ("yes" if getattr(d, "slippage", False) else "no") + ")")
 
 
 @view("years", tab="Robustness", result="verify", needs={"years": 1}, title="Year by year")

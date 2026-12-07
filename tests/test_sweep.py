@@ -530,3 +530,135 @@ def test_liquidation_nojit_equals_numba(store, tmp_path):
         assert a.keys() == b.keys()
         for k in a:
             assert a[k] == b[k] if a[k] is None or isinstance(a[k], bool) else a[k] == pytest.approx(b[k], rel=1e-9, abs=1e-12), k
+
+
+# ---------------- Q4b: per-bar slippage in the sweep ----------------
+
+def _slip_bars(n, seed=5, hi=6.0):
+    return np.random.default_rng(seed).uniform(0.0, hi, n)
+
+
+def test_sweep_slippage_id_meta_card_and_inputs(store, monkeypatch):
+    """No slippage= -> the golden ids / no meta key (unchanged); given -> different id, fingerprint in meta, stable across calls and input types, card line, validation errors."""
+    g, arrs = {"fast": [3, 4], "slow": [12, 16]}, _int_arrays()
+    S = _slip_bars(400)
+    a = qb.sweep(sma_x, arrs, g, name="gold1")
+    assert a.meta["id"] == "7ec9bae011d9" and "slippage" not in a.meta  # the golden id of the funding step: untouched
+    seen = []
+    monkeypatch.setattr(qb, "show", lambda *x, **k: seen.append(x[0]))
+    b = qb.sweep(sma_x, arrs, g, name="slip", slippage=S)
+    assert b.meta["id"] != a.meta["id"] and set(b.meta["slippage"]) == {"mean_bps", "max_bps", "hash"}
+    assert b.meta["slippage"]["mean_bps"] == pytest.approx(S.mean()) and b.meta["slippage"]["max_bps"] == pytest.approx(S.max())
+    assert any(r.get("Slippage") == f"per-bar, mean {S.mean():.4g} bps, max {S.max():.4g} bps" for r in seen if isinstance(r, dict))
+    assert qb.sweep(sma_x, arrs, g, name="slip", slippage=S).path == b.path  # same call = same id (loaded)
+    assert qb.sweep(sma_x, arrs, g, name="slip", slippage=list(S)).path == b.path and qb.sweep(sma_x, arrs, g, name="slip", slippage=pl.Series(S)).path == b.path
+    assert qb.sweep(sma_x, arrs, g, name="slip2", slippage=S * 1.01).meta["id"] != b.meta["id"]
+    # the numbers: zeros == no slippage (different id though), constant 1 bps == cost slippage_bps 1
+    z = qb.sweep(sma_x, arrs, g, name="z", slippage=np.zeros(400))
+    assert z.meta["id"] != a.meta["id"] and np.array_equal(z.table.collect()["total_return"].to_numpy(), a.table.collect()["total_return"].to_numpy())
+    c1 = qb.sweep(sma_x, arrs, g, name="c1", cost={"fee_bps": 4, "slippage_bps": 0}, slippage=np.ones(400))
+    c2 = qb.sweep(sma_x, arrs, g, name="c2", cost={"fee_bps": 4, "slippage_bps": 1})
+    assert np.allclose(c1.table.collect()["total_return"].to_numpy(), c2.table.collect()["total_return"].to_numpy(), atol=1e-12) and c1.meta["id"] != c2.meta["id"]
+    assert not np.allclose(b.table.collect()["total_return"].to_numpy(), a.table.collect()["total_return"].to_numpy())  # the array changed the numbers
+    # a pl.Expr is evaluated on the sweep frame (same array -> same id as the ndarray)
+    e1 = qb.sweep(sma_x, DF, GRID, name="e1", slippage=pl.col("close") * 0 + 2.0)
+    e2 = qb.sweep(sma_x, DF, GRID, name="e2", slippage=np.full(DF.height, 2.0))
+    assert e1.meta["id"] == e2.meta["id"]
+    for bad, msg in ((S[:-1], "one value per bar"), (np.r_[S[:-1], -1.0], ">= 0"), (np.r_[S[:-1], np.nan], "finite"), (np.r_[S[:-1], np.inf], "finite"), (2.0, "one value per bar"),
+                     (pl.Series(np.r_[S[:-1], np.nan]).fill_nan(None), "null"), (pl.col("close") * 0 + 1.0, "polars frame"), (["a"] * 400, "numeric")):
+        with pytest.raises(ValueError, match=msg):
+            qb.sweep(sma_x, arrs, g, slippage=bad, bench=True)
+
+
+def test_sweep_slippage_replay_equals_table_and_resume(store, monkeypatch):
+    kw = dict(grid=GRID, risk={"sl_pct": [None, 0.03]}, slippage=_slip_bars(DF.height, 9), name="sres")
+    ref = qb.sweep(sma_x, DF, **kw)
+    clean = pl.read_parquet(ref.path / "variants.parquet")
+    for i in (0, 3, 25):  # replay == table row, with stops
+        row, res = ref.table.collect().row(i, named=True), ref.replay_fn(i)
+        for k in ("total_return", "max_dd", "n_trades", "sharpe"):
+            assert res["metrics"][k] == pytest.approx(row[k], rel=1e-9, abs=1e-12), k
+    bt = ref.replay(id=0)  # id= (row 0), not rank 0 (= the best variant)
+    assert bt.costs["costs"] == pytest.approx(ref.replay_fn(0)["costs"]) and any("per-bar slippage included" in n for n in bt.notes)
+    import shutil
+    shutil.rmtree(ref.path)
+    real, calls = engine.make_chunk, [0]
+
+    def flaky(f, k):
+        run = real(f, k)
+
+        def go(*a, **kk):
+            calls[0] += 1
+            if calls[0] == 2 + 3:  # 2 timing probes + chunks 0 and 1 are saved, the 5th call is "Stop"
+                raise KeyboardInterrupt
+            return run(*a, **kk)
+        return go
+    monkeypatch.setattr(sw_mod.engine, "make_chunk", flaky)
+    with pytest.raises(KeyboardInterrupt, match="chunks saved"):
+        qb.sweep(sma_x, DF, **kw)
+    assert json.loads((ref.path / "chunks.json").read_text("utf-8"))["done"] == [0, 1]
+    monkeypatch.setattr(sw_mod.engine, "make_chunk", real)
+    again = qb.sweep(sma_x, DF, **kw)
+    assert again.path == ref.path and pl.read_parquet(again.path / "variants.parquet").equals(clean)
+    R = np.load(again.path / "returns.npy")
+    assert all(np.allclose(R[i], again.replay_fn(i)["daily"], atol=1e-6) for i in (0, 25, 59))
+
+
+def test_sweep_load_slippage_contract(store):
+    S, g = _slip_bars(DF.height, 4), {"fast": [3, 4], "slow": [12, 16]}
+    qb.sweep(sma_x, DF, g, name="withs", slippage=S)
+    qb.sweep(sma_x, DF, g, name="nos")
+    with pytest.raises(ValueError, match="slippage"):
+        qb.sweep_load("withs", sma_x, DF)  # the replay would not match the table: refused up front
+    with pytest.raises(ValueError, match="differs"):
+        qb.sweep_load("withs", sma_x, DF, slippage=S * 1.5)
+    with pytest.raises(ValueError, match="without per-bar slippage"):
+        qb.sweep_load("nos", sma_x, DF, slippage=S)
+    with pytest.raises(ValueError, match="strat= and data="):
+        qb.sweep_load("withs", slippage=S)
+    with pytest.raises(RuntimeError, match="no kernel"):
+        qb.sweep_load("withs").replay_fn(0)  # no kernel / slippage attached = no replay
+    l = qb.sweep_load("withs", sma_x, DF, slippage=pl.Series(S))
+    assert l.replay_fn(0)["costs"] == qb.sweep_load("withs", sma_x, DF, slippage=S).replay_fn(0)["costs"] and l.replay_fn(0)["costs"] > qb.sweep_load("nos", sma_x, DF).replay_fn(0)["costs"]
+    assert l.verify(tests=["robust"], n_random=50, n_mc=50).info["slippage"] is True
+
+
+def test_verify_cost_stress_scales_the_per_bar_slippage(store):
+    g, S = {"fast": [3, 4, 6], "slow": [12, 16]}, _slip_bars(DF.height, 6)
+    z = {"fee_bps": 0, "slippage_bps": 0}
+    p = qb.sweep(sma_x, DF, g, name="pure", cost=z, slippage=S)  # only the per-bar part costs anything
+    r1, r2, r3 = p.replay_fn(0), p.replay_fn(0, mult=2.0), p.replay_fn(0, mult=3.0)
+    assert r1["costs"] > 0 and r2["costs"] == pytest.approx(2 * r1["costs"], rel=1e-12) and r3["costs"] == pytest.approx(3 * r1["costs"], rel=1e-12)
+    a, b = qb.sweep(sma_x, DF, g, name="nf"), qb.sweep(sma_x, DF, g, name="ws", slippage=S)
+    per_bar = lambda m: b.replay_fn(0, mult=m)["costs"] - a.replay_fn(0, mult=m)["costs"]  # same trades (no stops): the difference is exactly the per-bar part
+    assert per_bar(1.0) > 0 and per_bar(2.0) == pytest.approx(2 * per_bar(1.0), rel=1e-9)
+    kw = dict(tests=["robust", "random"], n_random=50, n_mc=50)
+    vb, va = qb.verify(b, **kw), qb.verify(a, **kw)
+    assert vb.info["slippage"] is True and vb.tests["cost_stress"].slippage is True and vb.tests["delay"].slippage is True
+    assert va.info["slippage"] is False and va.tests["cost_stress"].slippage is False
+    assert vb.tests["cost_stress"].sharpe[0] == pytest.approx(vb.info["sharpe"], rel=1e-9) and va.tests["cost_stress"].sharpe[0] == pytest.approx(va.info["sharpe"], rel=1e-9)
+    tid = int(vb.target)
+    assert vb.tests["cost_stress"].sharpe[1] == pytest.approx(b.replay_fn(tid, mult=2.0)["metrics"]["sharpe"], rel=1e-9)  # the stress = the replay with the slip array x2
+    assert qb.verify(b.path, tests=["robust"], n_random=50, n_mc=50).info["slippage"] is True  # a bare store folder knows from meta.json
+
+
+def test_sweep_slippage_nojit_equals_numba(store, tmp_path):
+    """QB_NOJIT=1 (fresh process, pure Python) gives the same per-bar-slippage grid as the active mode."""
+    if not jit.HAVE:
+        pytest.skip("numba not active: compared from the numba side only")
+    import os
+    import subprocess
+    import sys
+    code = ("import sys, numpy as np; from bars import make; from qb import engine, nb\n"
+            "def k(o, h, l, c, v, ts, a, b):\n"
+            "    f, s = nb.sma(c, a), nb.sma(c, b)\n"
+            "    return np.where((f == f) & (s == s), np.where(f > s, 1.0, -1.0), 0.0)\n"  # = sma_x of this file (0 in the warm-up)
+            "arr = engine.arrays(make(1500, 3, step_ms=6 * 3_600_000)); s = np.random.default_rng(11).uniform(0, 6, 1500)\n"
+            "out = [list(engine.simulate(k, 2, arr, (f, w), (0, 0.03, 0, 0), bps=5.0, slip=s)['metrics'].values()) for f in range(2, 8, 2) for w in (10, 18, 26)]\n"
+            "np.save(sys.argv[1], np.array(out))\n")
+    env = dict(os.environ, QB_NOJIT="1", PYTHONPATH=os.pathsep.join(p for p in sys.path if p))
+    subprocess.run([sys.executable, "-c", code, str(tmp_path / "py.npy")], check=True, env=env, cwd=os.path.dirname(__file__))
+    s = qb.sweep(sma_x, DF, {"fast": [2, 4, 6], "slow": [10, 18, 26]}, risk={"tp_pct": 0.03}, cost={"fee_bps": 5, "slippage_bps": 0}, slippage=np.random.default_rng(11).uniform(0, 6, DF.height), name="nj")
+    cols = [m for m in engine.METRICS if m != "profit_factor"]  # inf is stored as null in the table
+    py, tb = np.load(tmp_path / "py.npy"), s.table.collect().sort("id")
+    np.testing.assert_allclose(py[:, [engine.METRICS.index(m) for m in cols]], tb.select(cols).to_numpy().astype(float), rtol=1e-9, atol=1e-12, equal_nan=True)

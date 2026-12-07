@@ -313,3 +313,103 @@ def test_liquidation_nojit_equals_numba(tmp_path):
     for k in ("ret", "trades", "daily"):
         np.testing.assert_allclose(py[k], r[k], rtol=1e-12, atol=1e-15, err_msg=k)
     np.testing.assert_allclose(py["m"], list(r["metrics"].values()), rtol=1e-12, atol=1e-15)
+
+
+# ---------------- Q4b: per-bar slippage ----------------
+
+def _slip_arr(n, seed=7, hi=8.0):
+    return np.random.default_rng(seed).uniform(0.0, hi, n)
+
+
+@pytest.mark.parametrize("fixed", [False, True])
+def test_slip_zeros_is_bit_identical_to_no_slip(fixed):
+    """slip = zeros (and no slip at all) run the old arithmetic: bar returns, positions, trades, daily returns, metrics, costs are the same numbers (SMA kernel, stops, leverage 3, funding)."""
+    df = make(1500, 11)
+    arr = engine.arrays(df)
+    n, risk, fr = len(arr[0]), (0.02, 0.04, 0.03, 40), np.random.default_rng(2).normal(0, 1e-4, 1500)
+    a = engine.simulate(_sma_k, 2, arr, (8, 30), risk, bps=5.0, lev=3.0, fixed=fixed, fr=fr)
+    b = engine.simulate(_sma_k, 2, arr, (8, 30), risk, bps=5.0, lev=3.0, fixed=fixed, fr=fr, slip=np.zeros(n))
+    for k in ("pos", "x", "ret", "trades", "daily", "reasons"):
+        assert np.array_equal(a[k], b[k]), k
+    assert np.array_equal(list(a["metrics"].values()), list(b["metrics"].values()), equal_nan=True)
+    assert a["gross"] == b["gross"] and a["costs"] == b["costs"] and a["funding"] == b["funding"]
+    o, h, l, c, v, ts = arr  # the chunk runner: slip=None == zeros(n) (fraction)
+    P, R, nd = np.array([[8.0, 30.0], [5.0, 20.0]]), np.tile(np.array(risk, float), (2, 1)), int(ts[-1] // engine.DAY - ts[0] // engine.DAY + 1)
+    run, M0, M1 = engine.make_chunk(jit.njit(_sma_k) if jit.HAVE else _sma_k, 2), np.zeros((2, 13)), np.zeros((2, 13))
+    run(o, h, l, c, v, ts, ts[0] // engine.DAY, nd, P, R, 1, 5e-4, 3.0, fixed, False, M0, np.zeros((1, 1), np.float32))
+    run(o, h, l, c, v, ts, ts[0] // engine.DAY, nd, P, R, 1, 5e-4, 3.0, fixed, False, M1, np.zeros((1, 1), np.float32), slip=np.zeros(n))
+    assert np.array_equal(M0, M1, equal_nan=True)
+    with pytest.raises(ValueError, match="slip"):
+        engine.simulate(_sma_k, 2, arr, (8, 30), slip=np.zeros(n - 1))
+
+
+@pytest.mark.parametrize("risk", [(0, 0, 0, 0), (0.01, 0.02, 0.015, 30)])
+def test_constant_slip_array_equals_scalar_slippage(risk):
+    """bps = fee + 1 with no array == bps = fee with slip = 1.0 on every bar (stops, leverage 2: the exit cost is booked at the same bar either way)."""
+    arr = engine.arrays(make(1500, 5))
+    a = engine.simulate(_sma_k, 2, arr, (8, 30), risk, bps=5.0, lev=2.0)
+    b = engine.simulate(_sma_k, 2, arr, (8, 30), risk, bps=4.0, lev=2.0, slip=np.full(len(arr[0]), 1.0))
+    assert np.allclose(a["ret"], b["ret"], atol=1e-12, rtol=0) and np.allclose(a["trades"], b["trades"], atol=1e-12, rtol=0, equal_nan=True)
+    assert a["costs"] == pytest.approx(b["costs"], abs=1e-12) and np.allclose(a["daily"], b["daily"], atol=1e-12, rtol=0)
+    for k in engine.METRICS:
+        assert a["metrics"][k] == pytest.approx(b["metrics"][k], abs=1e-9, nan_ok=True), k
+
+
+@pytest.mark.parametrize("sizing", ["compound", "fixed"])
+@pytest.mark.parametrize("kind", ["constant", "sma"])
+def test_slip_array_equals_backtest_open_delay1(kind, sizing):
+    """Per-bar slippage: engine == qb.backtest(price="open", delay=1, slippage_bps=array) in bar returns, total return and costs (constant position and SMA cross)."""
+    df = make(1500, 3)
+    arr, n = engine.arrays(df), df.height
+    slip = _slip_arr(n, 3)
+    pos = np.ones(n) if kind == "constant" else _sma_k(*arr, 8, 30)
+    bt = qb.backtest(df, position=pos, price="open", delay=1, fee_bps=4, slippage_bps=slip, sizing=sizing)
+    r = engine.simulate(lambda o, h, l, c, v, ts: pos, 0, arr, (), delay=1, bps=4.0, fixed=sizing == "fixed", slip=slip)
+    assert np.allclose(r["ret"], bt.returns["ret"].to_numpy(), atol=1e-12, rtol=0)
+    tot = lambda x: float(np.sum(x) if sizing == "fixed" else np.prod(1 + x) - 1)
+    assert tot(r["ret"]) == pytest.approx(tot(bt.returns["ret"].to_numpy()), abs=1e-12) and r["costs"] == pytest.approx(bt.costs["costs"], abs=1e-12)
+    assert r["costs"] > engine.simulate(lambda o, h, l, c, v, ts: pos, 0, arr, (), delay=1, bps=4.0, fixed=sizing == "fixed")["costs"]  # the array really charged something
+    assert len(r["trades"]) == bt.trades.height
+
+
+def test_slip_is_charged_at_the_execution_bar():
+    """Flat price, 12 bars. Long from the open of bar 1 (delay 1), signal exit executed at bar 4 (lev 2): only slip[1] and slip[4] are charged. A stop-out in candle 5 fills inside
+    candle 5 and is booked at bar 6, so it pays slip[6] (the bar where the engine books the exit cost)."""
+    n = 12
+    o = np.full(n, 100.0)
+    h, l = o + 0.5, o - 0.5
+    l[5] = 90.0
+    arr = (o, h, l, o.copy(), np.ones(n), 1_600_000_000_000 + np.arange(n, dtype=np.int64) * 3_600_000)
+    pos = np.r_[np.ones(3), np.zeros(n - 3)]  # target 1 at bars 0..2 -> entry at the open of bar 1, target 0 at bar 3 -> executed (exit) at bar 4
+    sim_ = lambda p, slip, risk=(0, 0, 0, 0): engine.simulate(lambda *a: p, 0, arr, (), risk, bps=0.0, lev=2.0, slip=slip)
+    slip = np.zeros(n)
+    slip[[1, 4]] = [10.0, 30.0]
+    a = sim_(pos, slip)
+    assert a["x"][:6].tolist() == [0, 1, 1, 1, 0, 0]
+    assert a["costs"] == pytest.approx(2.0 * 1e-4 * (10.0 + 30.0), abs=1e-15)
+    other = np.full(n, 99.0)  # slippage at bars without an execution costs nothing
+    other[[1, 4]] = [10.0, 30.0]
+    assert sim_(pos, other)["costs"] == a["costs"]
+    sl = np.arange(n, dtype=float)
+    b = sim_(np.ones(n), sl, (0.01, 0, 0, 0))  # candle 5 breaks the 1% stop: exit booked at bar 6
+    assert b["reasons"].tolist() == [1] and b["trades"][0, :2].tolist() == [1, 5]
+    assert b["costs"] == pytest.approx(2.0 * 1e-4 * (sl[1] + sl[6]), abs=1e-15)
+
+
+def test_slip_nojit_equals_numba(tmp_path):
+    """QB_NOJIT=1 (pure Python, fresh process) gives the same per-bar-slippage grid as the numba path (small SMA grid, stops, leverage 2)."""
+    if not jit.HAVE:
+        pytest.skip("numba not active: compared from the numba side only")
+    import os
+    import subprocess
+    import sys
+    code = ("import sys, numpy as np; from bars import make; from qb import engine, nb\n"
+            "k = lambda o, h, l, c, v, ts, a, b: np.where(nb.sma(c, a) > nb.sma(c, b), 1.0, -1.0)\n"
+            "arr = engine.arrays(make(1500, 11)); s = np.random.default_rng(7).uniform(0, 8, 1500)\n"
+            "out = [list(engine.simulate(k, 2, arr, (f, w), (0.02, 0, 0.03, 0), bps=4.0, lev=2.0, slip=s)['metrics'].values()) for f in (4, 8) for w in (20, 30)]\n"
+            "np.save(sys.argv[1], np.array(out))\n")
+    env = dict(os.environ, QB_NOJIT="1", PYTHONPATH=os.pathsep.join(p for p in sys.path if p))
+    subprocess.run([sys.executable, "-c", code, str(tmp_path / "py.npy")], check=True, env=env, cwd=os.path.dirname(__file__))
+    arr, s = engine.arrays(make(1500, 11)), _slip_arr(1500, 7)
+    ref = np.array([list(engine.simulate(_sma_k, 2, arr, (f, w), (0.02, 0, 0.03, 0), bps=4.0, lev=2.0, slip=s)["metrics"].values()) for f in (4, 8) for w in (20, 30)])
+    np.testing.assert_allclose(np.load(tmp_path / "py.npy"), ref, rtol=1e-12, atol=1e-15)
