@@ -84,7 +84,7 @@ empty, Qubit goes into a `qubit-<version>` subfolder and nothing is overwritten.
 | | What you get | Start with |
 |---|---|---|
 | **Data** | Binance Vision public files (free, no key, UTC) stored as Parquet; checksum-verified, resumable | `qb.pull`, `qb.load`, `qb.sql` |
-| **Research** | Indicators, statistical tests with confidence intervals, day / event / seasonality studies, the same test on many coins, backtest and performance, a look-ahead check for your own signals | `qb.ta`, `qb.stats`, `qb.study`, `qb.across`, `qb.backtest`, `qb.perf`, `qb.check_lookahead` |
+| **Research** | Indicators, statistical tests with confidence intervals, day / event / seasonality studies, the same test on many coins, backtest and performance, a look-ahead check for your own signals | `qb.ta`, `qb.stats`, `qb.study`, `qb.across`, `qb.backtest`, `qb.costs`, `qb.perf`, `qb.check_lookahead` |
 | **Sweep** | numba engine, 100k+ variants, resumable result store, replay of any variant | `qb.sweep`, `qb.kernel` |
 | **Verify** | Deflated Sharpe (counts every sweep you ran on the same data via a trial ledger), PBO, random-timing nulls, Monte Carlo, walk-forward, FDR, SPA; a plain verdict with reasons | `qb.verify`, `qb.ledger` |
 | **Charts** | 120+ chart types (Plotly, ECharts, D3, maps), editable in the Output panel | `qb.chart("?")` |
@@ -155,7 +155,7 @@ derived. Delisted symbols are kept to avoid survivorship bias.
 
 ## Limitations
 
-- Bar-level research: no order book, no latency model; fixed fee and slippage in bps. Sweeps fill at the next bar's open; `qb.backtest` fills at
+- Bar-level research: no order book, no latency model; fee and slippage in bps (`qb.backtest` also takes per-bar slippage, e.g. `qb.costs.impact_slippage`; sweeps take a scalar only; no maker/taker split, queue position or partial fills). Sweeps fill at the next bar's open; `qb.backtest` fills at
   the next bar's close by default (one bar later than a sweep, said in its notes): pass `price="open"` to match the sweep.
 - One symbol per sweep; no portfolio backtests. Crypto data only, from one provider (Binance Vision).
 - No live data, order execution or broker connections.

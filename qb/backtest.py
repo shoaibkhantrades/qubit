@@ -27,6 +27,24 @@ def _vec(v, df, name, dtype=float):
     return a.astype(dtype)
 
 
+def _slip(v, df):
+    """slippage_bps -> (scalar | per-bar float64 array, is_array). Array-likes (Series | ndarray | list | Expr) need len(df) finite values >= 0; a scalar is used as given."""
+    if isinstance(v, (int, float, np.number)) and not isinstance(v, bool):
+        return v, False
+    s = df.select(v).to_series() if isinstance(v, pl.Expr) else v if isinstance(v, pl.Series) else pl.Series(v) if isinstance(v, (list, tuple, np.ndarray)) else None
+    if s is None:
+        raise ValueError(f"slippage_bps must be a number, Series, array, list or Expr (got {type(v).__name__})")
+    if len(s) != df.height:
+        raise ValueError(f"slippage_bps: length {len(s)} != {df.height} rows of df")
+    try:
+        a = s.cast(pl.Float64).to_numpy().astype("float64")  # nulls -> NaN
+    except Exception as e:
+        raise ValueError(f"slippage_bps must be numeric ({e})") from None
+    if not np.isfinite(a).all() or (a < 0).any():
+        raise ValueError("slippage_bps must be finite (no NaN / null / inf) and >= 0 on every bar")
+    return a, True
+
+
 def _windows(E, H):
     """entries only + max_hold: greedy non-overlapping trades. A trade opened by entry e holds H bars (state 1 on e..e+H-1);
     the next entry must come strictly after e+H. The chain of accepted entries is found by pointer doubling (no loop over bars)."""
@@ -81,6 +99,7 @@ def backtest(df, position=None, entries=None, exits=None, side="long", max_hold=
              funding=None, price="close"):
     """df: klines-like frame (`ts` + `price` column). position: target exposure -1..+1 per bar (Expr | column | Series | array | scalar) OR
     entries=/exits= booleans (+ max_hold bars, side) . Cost = (fee_bps + slippage_bps)/1e4 x |change of position| x leverage per execution.
+    slippage_bps: a number, or one value per bar (pl.Series | np.ndarray | list | pl.Expr, len(df), finite, >= 0; see qb.costs): bar k's value is charged on the position change executed at bar k.
     funding: frame ts + funding_rate (qb.load(kind="funding")); longs pay positive rates: -position x leverage x rate per event.
     sizing "compound" (returns on current equity) | "fixed" (every bar's P&L is a fraction of init_cash)."""
     if isinstance(df, pl.LazyFrame):
@@ -106,7 +125,12 @@ def backtest(df, position=None, entries=None, exits=None, side="long", max_hold=
     x = np.r_[np.zeros(delay), pos[: n - delay]]  # position held after executing at bar k
     xp = np.r_[0.0, x[:-1]]
     g = np.r_[0.0, p[1:] / p[:-1] - 1]
-    bps, lev = (fee_bps + slippage_bps) / 1e4, float(leverage)
+    slip, slip_arr = _slip(slippage_bps, df)
+    bps, lev = (fee_bps + slip) / 1e4, float(leverage)  # array: bps[k] = cost rate of an execution at bar k
+    if slip_arr:
+        from .costs import describe
+        d = describe(slip)
+        notes.append(f"per-bar slippage: mean {d['mean']:.2f} bps, p95 {d['p95']:.2f} bps, max {d['max']:.2f} bps")
     sg, sp = np.sign(x), np.sign(xp)
     start = (sg != 0) & (sg != sp)
     c_old = lev * bps * np.where(sg == sp, np.abs(x - xp), np.abs(xp))  # a flip splits the cost between the closing and the opening trade
@@ -140,7 +164,7 @@ def backtest(df, position=None, entries=None, exits=None, side="long", max_hold=
     if k and tid[-1] > 0:
         notes.append("the last trade is still open: closed at the last bar's price")
     return Backtest(df["ts"], p, pos, x, ret, eq, trades, {"turnover": float(np.abs(x - xp).sum() * lev), "costs": float((c_old + c_new).sum()), "funding": float(fund.sum()), "gross": float(gross.sum())},
-                    dict(position=position is not None, side=side, max_hold=max_hold, fee_bps=fee_bps, slippage_bps=slippage_bps, leverage=leverage, delay=delay, init_cash=init_cash, sizing=sizing, price=price),
+                    dict(position=position is not None, side=side, max_hold=max_hold, fee_bps=fee_bps, slippage_bps=float(slip.mean()) if slip_arr else slippage_bps, slippage_per_bar=slip_arr, leverage=leverage, delay=delay, init_cash=init_cash, sizing=sizing, price=price),
                     notes, xp)
 
 
@@ -185,7 +209,7 @@ def _(b):
     return {"Final equity": f"{e[-1]:,.2f}", "Net P&L": {"value": f"{e[-1] - q['init_cash']:+,.2f}", "color": "gain" if e[-1] >= q["init_cash"] else "loss"},
             "Gross return (sum of bars)": f"{c['gross'] * 100:+.1f}%", "Costs (sum of bars)": {"value": f"{-c['costs'] * 100:.2f}%", "color": "loss"}, "Funding (sum of bars)": f"{c['funding'] * 100:+.2f}%",
             "Turnover / year": f"{c['turnover'] / yrs:,.1f}x", "Trades": f"{b.trades.height:,}",
-            "Setup": f"delay={q['delay']} price={q['price']} fills={q['price']} of t+{q['delay']} fee={q['fee_bps']}bp slip={q['slippage_bps']}bp lev={q['leverage']:g} sizing={q['sizing']}"}
+            "Setup": f"delay={q['delay']} price={q['price']} fills={q['price']} of t+{q['delay']} fee={q['fee_bps']}bp slip={f"mean {q['slippage_bps']:.4g}" if q.get('slippage_per_bar') else q['slippage_bps']}bp lev={q['leverage']:g} sizing={q['sizing']}"}
 
 
 @view("position", tab="Trades", result="backtest", needs={"periods": 3}, title="Position held (after execution)")
