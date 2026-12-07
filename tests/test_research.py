@@ -409,6 +409,48 @@ def test_fill_timing_note_leaves_numbers_unchanged():
     assert b.equity["equity"].to_numpy() == approx(10_000 * np.cumprod(1 + np.r_[0.0, x[:-1]] * g), rel=1e-12)
 
 
+# Q3b-2b: leverage > 1 adds ONE display note (qb.backtest has no liquidation model); numbers unchanged; best_params shows the sweep's liquidation setting
+def _lev_notes(b):
+    return [n for n in b.notes if "does not model liquidation" in n]
+
+
+def test_leverage_note_only_above_one_and_numbers_unchanged():
+    d = bars(500, seed=3)
+    sig = (pl.col("close").rolling_mean(5) > pl.col("close").rolling_mean(20)).cast(pl.Float64) * 2 - 1
+    kw = dict(position=sig, fee_bps=4, slippage_bps=1, delay=1, price="open")
+    assert _lev_notes(qb.backtest(d, **kw)) == [] and _lev_notes(qb.backtest(d, leverage=1, **kw)) == [] and _lev_notes(qb.backtest(d, leverage=0.5, **kw)) == []
+    b = qb.backtest(d, leverage=3, **kw)
+    assert _lev_notes(b) == ["leverage 3: qb.backtest does not model liquidation (no intrabar margin check). Use qb.sweep(..., liquidation=True) and replay for a liquidation-aware run."]
+    assert _lev_notes(qb.backtest(d, leverage=2.5, **kw))[0].startswith("leverage 2.5:")
+    # manual run, zero costs: equity = cumprod(1 + x_prev * lev * open-to-open return), no note logic involved
+    z = qb.backtest(d, leverage=3, **{**kw, "fee_bps": 0, "slippage_bps": 0})
+    o, s_ = d["open"].to_numpy(), d.select(sig).to_series().fill_null(0).to_numpy()
+    x = np.r_[0.0, s_[:-1]]
+    g = np.r_[0.0, o[1:] / o[:-1] - 1]
+    assert z.equity["equity"].to_numpy() == approx(10_000 * np.cumprod(1 + np.r_[0.0, x[:-1]] * 3 * g), rel=1e-12)
+    # the note changes nothing: same run with the note stripped is the same object state (notes are the only difference to leverage<=1 logic)
+    assert [n for n in b.notes if n not in _lev_notes(b)] == qb.backtest(d, leverage=1, **kw).notes
+
+
+def test_best_params_liquidation_line_three_cases():
+    class Sw:
+        params = ["w"]
+
+        def __init__(self, **meta):
+            self.meta = meta
+
+        def best(self):
+            return {"w": 5.0, "id": "x", "n_trades": 40.0, "sharpe": 1.0}
+
+    f = VIEWS[("sweep", "best_params")].fn
+    on = f(Sw(lev=3, liquidation={"mmr": 0.005, "fee_bps": 0}))
+    assert on["Liquidation"] == "isolated margin, mmr 0.5%, fee 0 bps"
+    assert f(Sw(lev=1, liquidation={"mmr": 0.01, "fee_bps": 2.5}))["Liquidation"] == "isolated margin, mmr 1%, fee 2.5 bps"
+    amber = f(Sw(lev=3))["Liquidation"]
+    assert amber == {"value": "leverage 3, no liquidation model", "color": "amber"}
+    assert "Liquidation" not in f(Sw(lev=1)) and "Warning" not in on
+
+
 # ---- performance ----
 def test_perf_speed_1m_rows(capsys):
     d = qb.data.synthetic(1_000_000, seed=1, freq="1m", start="2020-01-01", price=100)

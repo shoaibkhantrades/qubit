@@ -100,6 +100,8 @@ def backtest(df, position=None, entries=None, exits=None, side="long", max_hold=
         notes.append("WARNING " + msg)
     if price == "close" and delay >= 1 and "open" in df.columns:  # qb.sweep / qb.engine fill at the OPEN of bar t+delay
         notes.append(f"price='close', delay={delay} fills at the close of bar t+{delay}, one bar later than qb.sweep (opens of bar t+{delay}). Use price='open' to match qb.sweep.")
+    if leverage > 1:  # display only: numbers are unchanged
+        notes.append(f"leverage {leverage:g}: qb.backtest does not model liquidation (no intrabar margin check). Use qb.sweep(..., liquidation=True) and replay for a liquidation-aware run.")
     pos = _signal(df, position, entries, exits, side, max_hold)
     x = np.r_[np.zeros(delay), pos[: n - delay]]  # position held after executing at bar k
     xp = np.r_[0.0, x[:-1]]

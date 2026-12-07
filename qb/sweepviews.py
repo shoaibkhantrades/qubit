@@ -74,6 +74,11 @@ def _(sw):
     out = {**{k: f"{b[k]:g}" for k in sw.params}, **{k: f"{b[k]:.4g}" for k in ("sharpe", "total_return", "cagr", "max_dd", "n_trades", "win_rate") if b.get(k) is not None}, "id": str(b["id"])}
     if (b.get("n_trades") or 0) < 30:  # the best Sharpe of many variants often comes from a handful of trades
         out["Warning"] = {"value": f"only {b['n_trades']:.0f} trades: noise. sw.top(min_trades=30) ranks variants with enough trades", "color": "amber"}
+    liq, lev = sw.meta.get("liquidation"), sw.meta.get("lev", 1)
+    if liq:
+        out["Liquidation"] = f"isolated margin, mmr {liq['mmr'] * 100:g}%, fee {liq['fee_bps']:g} bps"
+    elif lev > 1:
+        out["Liquidation"] = {"value": f"leverage {lev:g}, no liquidation model", "color": "amber"}
     return out
 
 
