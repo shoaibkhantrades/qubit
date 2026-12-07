@@ -98,6 +98,8 @@ def backtest(df, position=None, entries=None, exits=None, side="long", max_hold=
                + ". Use delay=1 for a realistic fill.")
         warnings.warn(msg, stacklevel=3)
         notes.append("WARNING " + msg)
+    if price == "close" and delay >= 1 and "open" in df.columns:  # qb.sweep / qb.engine fill at the OPEN of bar t+delay
+        notes.append(f"price='close', delay={delay} fills at the close of bar t+{delay}, one bar later than qb.sweep (opens of bar t+{delay}). Use price='open' to match qb.sweep.")
     pos = _signal(df, position, entries, exits, side, max_hold)
     x = np.r_[np.zeros(delay), pos[: n - delay]]  # position held after executing at bar k
     xp = np.r_[0.0, x[:-1]]
@@ -181,7 +183,7 @@ def _(b):
     return {"Final equity": f"{e[-1]:,.2f}", "Net P&L": {"value": f"{e[-1] - q['init_cash']:+,.2f}", "color": "gain" if e[-1] >= q["init_cash"] else "loss"},
             "Gross return (sum of bars)": f"{c['gross'] * 100:+.1f}%", "Costs (sum of bars)": {"value": f"{-c['costs'] * 100:.2f}%", "color": "loss"}, "Funding (sum of bars)": f"{c['funding'] * 100:+.2f}%",
             "Turnover / year": f"{c['turnover'] / yrs:,.1f}x", "Trades": f"{b.trades.height:,}",
-            "Setup": f"delay={q['delay']} price={q['price']} fee={q['fee_bps']}bp slip={q['slippage_bps']}bp lev={q['leverage']:g} sizing={q['sizing']}"}
+            "Setup": f"delay={q['delay']} price={q['price']} fills={q['price']} of t+{q['delay']} fee={q['fee_bps']}bp slip={q['slippage_bps']}bp lev={q['leverage']:g} sizing={q['sizing']}"}
 
 
 @view("position", tab="Trades", result="backtest", needs={"periods": 3}, title="Position held (after execution)")

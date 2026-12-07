@@ -366,6 +366,49 @@ def test_liquidation_floor():
     assert b.returns["ret"].min() == -1.0 and b.equity["equity"][-1] == 0
 
 
+
+# Q1b: price="close" + delay>=1 fills one bar after qb.sweep (open of t+delay); the backtest says so in .notes, numbers unchanged
+def _fill_notes(b):
+    return [n for n in b.notes if "qb.sweep" in n]
+
+
+def test_fill_timing_note_for_default_close_with_open_column():
+    d = bars()
+    assert "open" in d.columns
+    b = qb.backtest(d, position=1)
+    assert _fill_notes(b) == ["price='close', delay=1 fills at the close of bar t+1, one bar later than qb.sweep (opens of bar t+1). Use price='open' to match qb.sweep."]
+    assert "delay=2" in _fill_notes(qb.backtest(d, position=1, delay=2))[0]
+    setup = VIEWS[("backtest", "backtest_summary")].fn(b)["Setup"]
+    assert "fills=close of t+1" in setup and "fills=open of t+1" in VIEWS[("backtest", "backtest_summary")].fn(qb.backtest(d, position=1, price="open"))["Setup"]
+
+
+def test_fill_timing_note_absent_for_open_price():
+    b = qb.backtest(bars(), position=1, price="open")
+    assert _fill_notes(b) == []
+
+
+def test_fill_timing_note_absent_without_open_column():
+    d = bars().select("ts", "close")
+    assert _fill_notes(qb.backtest(d, position=1)) == []
+
+
+def test_fill_timing_note_leaves_numbers_unchanged():
+    d = bars(500, seed=3)
+    sig = (pl.col("close").rolling_mean(5) > pl.col("close").rolling_mean(20)).cast(pl.Float64) * 2 - 1
+    kw = dict(position=sig, fee_bps=4, slippage_bps=1, delay=1)
+    with_open = qb.backtest(d, **kw)  # default price="close", gets the note
+    no_open = qb.backtest(d.drop("open"), **kw)  # same prices, no note
+    assert _fill_notes(with_open) and not _fill_notes(no_open)
+    assert with_open.equity["equity"].to_list() == no_open.equity["equity"].to_list()
+    assert with_open.trades.equals(no_open.trades) and with_open.costs == no_open.costs
+    # independent check, zero costs: position (signal shifted by delay) earns close-to-close returns of the NEXT bar
+    b = qb.backtest(d, position=sig, fee_bps=0, slippage_bps=0, delay=1)
+    c, s = d["close"].to_numpy(), d.select(sig).to_series().fill_null(0).to_numpy()
+    x = np.r_[0.0, s[:-1]]
+    g = np.r_[0.0, c[1:] / c[:-1] - 1]
+    assert b.equity["equity"].to_numpy() == approx(10_000 * np.cumprod(1 + np.r_[0.0, x[:-1]] * g), rel=1e-12)
+
+
 # ---- performance ----
 def test_perf_speed_1m_rows(capsys):
     d = qb.data.synthetic(1_000_000, seed=1, freq="1m", start="2020-01-01", price=100)

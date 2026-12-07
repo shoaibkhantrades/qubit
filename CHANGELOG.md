@@ -5,6 +5,21 @@ All notable changes. Versions follow [semver](https://semver.org); the version l
 
 ## [Unreleased]
 
+### Added
+
+- **`qb.check_lookahead(fn, df, cuts=12, warmup=None, seed=0, tol=1e-9, params=(), symbol_col=None)`** (Q1a): a truncation test for your own
+  signals (polars Expr, callable or `@qb.kernel`). At seeded cut points it checks that the signal on the first m bars is the same as on the full
+  data, and that replacing every later bar with random noise does not change earlier rows. Returns a `Test` (`ok`, first bad row, `message`).
+  Passing is evidence, not proof: only the tested cuts are checked.
+- **Backtest fill-timing note** (Q1b): with the default `price="close"`, `delay >= 1` and an `open` column, `qb.backtest` adds one line to
+  `.notes`: the fill is at the close of bar t+delay, one bar later than `qb.sweep` (open of t+delay); use `price="open"` to match the sweep.
+  The `backtest_summary` Setup line now shows the fill rule (`fills=close of t+1`). No numbers change and the default stays `price="close"`.
+
+### Fixed
+
+- README limitations said backtests fill at the next bar's open; that is true for sweeps and `qb.backtest(price="open")`, not for the
+  `qb.backtest` default (next bar's close).
+
 ## [1.1.0] - 2026-12-06
 
 ### Added

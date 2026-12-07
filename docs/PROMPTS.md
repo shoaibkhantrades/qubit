@@ -23,7 +23,7 @@ finish with 3 lines: what was tested, N trials, what would change the conclusion
 - [ ] **N trials**: you know how many variants/coins/hours were tried; the report shows q (BH-FDR), not only p.
 - [ ] **Time zone**: UTC unless `tz=` was set on purpose.
 - [ ] **Data**: loaded with `qb.load(...)`, range stated; synthetic data is labelled and proves nothing about markets.
-- [ ] **Costs**: `fee_bps`/`slippage_bps` not zero, `delay=1`.
+- [ ] **Costs**: `fee_bps`/`slippage_bps` not zero, `delay=1`, `price="open"` in `qb.backtest` (the same fill as `qb.sweep`).
 - [ ] **Sweeps**: the best variant went through `qb.verify`, and you did not re-sweep after seeing the verdict.
 - [ ] **Show**: every result goes through `qb.show` / `qb.chart`.
 
