@@ -30,3 +30,9 @@ workspace/**/*.npy
 workspace/**/*.npz
 workspace/**/*.zip
 projects/
+
+# engine spikes (throwaway research outputs)
+spikes/nautilus/.venv/
+spikes/nautilus/_catalog*/
+spikes/result_*.json
+spikes/bench_*.json

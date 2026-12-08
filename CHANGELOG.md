@@ -7,6 +7,9 @@ All notable changes. Versions follow [semver](https://semver.org); the version l
 
 ### Research
 
+- **M0b spike (research only)**: golden strategy G1 on NautilusTrader 1.231.0 (own uv project `spikes/nautilus/`, Python 3.12, `pandas<3`) through
+  `ParquetDataCatalog`, with next-open and default fill variants, timing benchmarks, and a third engine in `spikes/compare.py`. `qb/`, `qubit/`, `tests/`
+  and the root dependencies untouched.
 - **M0a spike (research only)**: throwaway scripts in `spikes/` (not part of Qubit; `qb/`, `qubit/`, `tests/` and the root dependencies untouched) comparing
   the native `qb.backtest` with vectorbt 1.0.0 (own uv project `spikes/vectorbt/`, Python 3.12, `plotly<7`) on one golden strategy (SMA 20/50 long/short,
   BTCUSDT um 1h, last 3 years, fill at the next open, 4 bps/side) and benchmarking 10,000 / 100,000-variant sweeps. Outputs are git-ignored (`spikes/.gitignore`).

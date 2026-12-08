@@ -1,4 +1,4 @@
-# spikes/ — M0a engine spike
+# spikes/ — M0a / M0b engine spike
 
 > **THROWAWAY RESEARCH, NOT PART OF QUBIT.** Nothing here is imported by `qb/`, `qubit/` or `tests/`, nothing is packaged,
 > and the root `pyproject.toml` gets no new dependency. Delete the folder when the multi-engine design is locked.
@@ -43,6 +43,30 @@ Options: `bench_vbt.py --full` (run all 100 batches of the 100,000 grid instead 
 `bench_native.py --kernel NAME --fast-key fast --slow-key slow` if the built-in SMA-cross kernel or its grid keys are not auto-detected
 (the script prints `qb.sweep`'s real signature and stores it in `bench_native.json`).
 Every script prints a clear `ERROR:` line and exits non-zero on failure.
+
+## M0b: NautilusTrader (`nautilus/`)
+
+Own uv project: Python 3.12, **`nautilus_trader==1.231.0`** (it has a `cp312` `win_amd64` wheel), `pandas<3` (with pandas 3
+`BarDataWrangler.process` fails with `buffer source array is read-only`), `psutil`.
+
+| file | what |
+|---|---|
+| `nautilus/run_nautilus.py` | G1 through `ParquetDataCatalog` -> `result_nautilus.json` (needs `_data/btcusdt_1h.parquet`) |
+| `nautilus/bench_nautilus.py` | conversion, best of 3, 20 runs in 1 process and in 4 spawned processes -> `bench_nautilus.json` |
+
+```bash
+cd spikes/nautilus && uv sync && uv run python run_nautilus.py && uv run python bench_nautilus.py && cd ../..
+uv run python spikes/compare.py
+```
+
+- **Instrument**: `TestInstrumentProvider.btcusdt_perp_binance()` (tick 0.1, lot step 0.001) with maker = taker = 4 bps.
+- **Bar timestamps**: a Bar's `ts_event` should be its CLOSE time. The wrangler copies the index unchanged, so the script shifts it by +1h.
+- **Fills**: with default bar execution a market order sent in `on_bar` fills at the close of the **signal** bar. A 1 ns latency model
+  fills at the close of the next bar. The reported result (`next_open`) uses `bar_execution=False` plus one synthetic quote per bar at
+  open + 1 ns. All variants are in `result_nautilus.json` under `variants`; `latency` is diagnostic only (stale positions, rejected orders).
+- **Funding / leverage**: each run probes both. In 1.231.0 a `FundingRateUpdate` did not change the balance, and an order of about 3x the
+  balance filled at `default_leverage=1`. Liquidation was not tested.
+- The catalog is written to `nautilus/_catalog/` (the bench uses and then removes `nautilus/_catalog_bench/`).
 
 ## Reading the results
 
