@@ -107,11 +107,13 @@ def main():
                 how = "extrapolated" if r.get("extrapolated") else "measured" if r.get("status") == "ok" else r.get("status")
                 rows.append([name, label, f"{r.get('n_variants', 0):,}", r.get("status"), fmt(sec, ",.2f"), how, fmt(r.get("variants_per_s"), ",.1f"), fmt(r.get("peak_rss_mb"), ",.0f")])
             if b.get("error"):
-                rows.append([name, "-", "-", "error", "-", b["error"][:60], "-", "-"])
+                rows.append([name, "-", "-", "error", "-", "see below", "-", "-"])
         table(rows, ["engine", "run", "variants", "status", "seconds", "how", "variants/s", "peak RSS MB"])
         for name, b in bench.items():
             extra = [f"{k}={b[k]}" for k in ("engine_version", "engine_resolved", "warmup_compile_s", "kernel", "sweep_signature") if b.get(k) is not None]
             print(f"{name}: " + ", ".join(extra))
+            if b.get("error"):
+                print(f"  error: {b['error']}")
             for label, r in (b.get("sizes") or b.get("runs") or {}).items():
                 if r.get("status") != "ok" or r.get("maybe_cached"):
                     print(f"  {label}: {r.get('error') or r.get('maybe_cached')}")
