@@ -1,0 +1,5 @@
+# M0a spike outputs (scripts stay tracked). Patterns are relative to spikes/.
+_data/
+**/.venv/
+**/result_*.json
+**/bench_*.json

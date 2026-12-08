@@ -1,0 +1,11 @@
+# M0a spike (THROWAWAY research, not part of Qubit): isolated env for vectorbt. Never add these deps to the root pyproject.toml.
+[project]
+name = "qubit-spike-vectorbt"
+version = "0.0.0"
+description = "M0a spike: VectorBT vs Qubit native (throwaway)"
+requires-python = ">=3.12,<3.13"   # same minor as Qubit; vectorbt 1.0.0 needs >=3.10 and numba>=0.60 (wheels exist for 3.12)
+# plotly<7: plotly 7 removed `scattermapbox`, which vectorbt 1.0.0 registers in its theme at import time (import fails otherwise)
+dependencies = ["vectorbt==1.0.0", "plotly>=5,<7", "pandas>=2.0,<3.0", "pyarrow>=15", "numpy", "psutil"]
+
+[tool.uv]
+package = false   # scripts only, nothing to build

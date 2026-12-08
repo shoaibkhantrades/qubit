@@ -5,6 +5,12 @@ All notable changes. Versions follow [semver](https://semver.org); the version l
 
 ## [Unreleased]
 
+### Research
+
+- **M0a spike (research only)**: throwaway scripts in `spikes/` (not part of Qubit; `qb/`, `qubit/`, `tests/` and the root dependencies untouched) comparing
+  the native `qb.backtest` with vectorbt 1.0.0 (own uv project `spikes/vectorbt/`, Python 3.12, `plotly<7`) on one golden strategy (SMA 20/50 long/short,
+  BTCUSDT um 1h, last 3 years, fill at the next open, 4 bps/side) and benchmarking 10,000 / 100,000-variant sweeps. Outputs are git-ignored (`spikes/.gitignore`).
+
 ### Added
 
 - **Signal diagnostics** (Q7a; engine, sweep, verify and `qb.backtest` untouched, no numeric change elsewhere): new `qb.signal` (`qb/signal.py`, pure functions, inputs never mutated, LazyFrame collected, `ValueError` on bad input): `ic` (Spearman / Pearson vs the forward return `close[t+lag+h]/close[t+lag]-1`, default `lag=1`), `decay` (IC at horizons 1..64 with `.half_life`), `quantiles` (equal-frequency buckets: mean return in bps, hit rate, top-minus-bottom spread, monotonicity), `turnover` (autocorrelation, half-life, rank change, sign flips, `breakeven_bps` = gross edge / turnover, crude) and `report` (all four, a text card plus tables in tab "Signal"; no verdict word). Every t / p is Newey-West HAC with lag `h-1` (the naive t only as `t_naive`); bucket cut points are full-sample ranks (analysis only, said in the notes) unless `lookback=N` (ranks from the previous N bars, causal, checked with `qb.check_lookahead`). Single asset and in-sample: no cross-sectional IC, no neutralisation, no out-of-sample claim. Registered like `qb.ledger` (`qb/__init__.py` lazy table + `TYPE_CHECKING`). Tests: `tests/test_signal.py` (planted signal with lag 0 vs 1, noise seeds, AR(1) decay, HAC vs `qb.stats.ols` and vs naive, buckets, causal lookback, turnover and break-even hand example, validation, no mutation, 1M-row timing).
