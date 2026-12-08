@@ -321,7 +321,7 @@ def main():
     ]
     common.write_result("nautilus", VERSION, d["ts"], r["trades"], r["equity_close"], r["runtime_s"], notes,
                         marked_at="close", total_return_close_marked=r["equity_close"] - 1, total_return_open_marked=r["equity_open"] - 1,
-                        reference=common.reference(d["open"], d["close"], target), **common.first_signal_info(d["ts"], target),
+                        reference={k: v - 1.0 for k, v in common.reference(d["open"], d["close"], target).items()}, **common.first_signal_info(d["ts"], target),
                         fill_convention=convention, variants=variants, fill_examples=r["fill_examples"], catalog=cat)
     for line in notes:
         print(" -", line)
