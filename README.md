@@ -84,7 +84,7 @@ empty, Qubit goes into a `qubit-<version>` subfolder and nothing is overwritten.
 | | What you get | Start with |
 |---|---|---|
 | **Data** | Binance Vision public files (free, no key, UTC) stored as Parquet; checksum-verified, resumable | `qb.pull`, `qb.load`, `qb.sql` |
-| **Research** | Indicators, statistical tests with confidence intervals, day / event / seasonality studies, the same test on many coins, backtest, position sizing and performance, a look-ahead check for your own signals | `qb.ta`, `qb.stats`, `qb.study`, `qb.across`, `qb.backtest`, `qb.costs`, `qb.size`, `qb.perf`, `qb.check_lookahead` |
+| **Research** | Indicators, statistical tests with confidence intervals, day / event / seasonality studies, the same test on many coins, backtest, position sizing and performance, signal diagnostics (IC, decay, quantile spread, turnover), a look-ahead check for your own signals | `qb.ta`, `qb.stats`, `qb.study`, `qb.across`, `qb.backtest`, `qb.costs`, `qb.size`, `qb.signal`, `qb.perf`, `qb.check_lookahead` |
 | **Sweep** | numba engine, 100k+ variants, resumable result store, replay of any variant | `qb.sweep`, `qb.kernel` |
 | **Reproduce** | Each Qubit run writes a `manifest.json`: script hash, data fingerprints, sweep ids, seed, engine and package versions, git commit (no environment variables or personal paths); never changes a number | `qb.seed`, `qb.manifest`, `qb.manifest.add`, `qb.runs` (list and compare runs) |
 | **Verify** | Deflated Sharpe (counts every sweep you ran on the same data via a trial ledger), PBO, random-timing nulls, Monte Carlo, walk-forward, FDR, SPA; a plain verdict with reasons | `qb.verify`, `qb.ledger` |
